@@ -4,6 +4,8 @@ import math
 from time import perf_counter
 
 import numpy as np
+
+from .native_option_summary_v1 import guard_option_summary
 from scipy.interpolate import BSpline
 
 from ..collision.discs import OccupancyMap
@@ -89,7 +91,7 @@ class TwoCarOvertakingEnv:
                  budget_s=.04, wall_clearance=.05, pair_clearance=.05,
                  selector=select_candidate_default, phase=1, original_esp_control=False, path_lookahead_m=3.,
                  rolling_start=False, curve_speed_control=False, measured_bend_caps=(),
-                 raceline_path=None, raceline_speed=None, raceline_candidates=True):
+                 raceline_path=None, raceline_speed=None, raceline_candidates=True, option_summary=None):
         self.track = track
         self.geometry = track.geometry
         self.length = self.geometry.curve.L
@@ -142,11 +144,19 @@ class TwoCarOvertakingEnv:
         if phase not in (1, 2):
             raise ValueError('invalid overtaking phase')
         self.domain, self.budget_s, self.phase = domain, budget_s, phase
+        self.option_summary = option_summary = guard_option_summary(option_summary)
+        if option_summary is not None:
+            if phase != 2:
+                raise ValueError('option summary requires Phase 2')
+            option_summary.bind_context(map_id=self.map_id, geometry_id=self.geometry.geometry_id,
+                geometry_revision=track.provenance['manifest_sha256'], frame_id=track.manifest['frame_id'])
         self.selector = (OvertakingSelector(self.geometry, self.sim, self.ego, ego_speed, self.steer_ticks,
                                             confirm_pass=original_esp_control, curve_speed_control=curve_speed_control,
-                                            measured_bend_caps=measured_bend_caps)
+                                            measured_bend_caps=measured_bend_caps, option_summary=option_summary)
                          if phase == 2 else selector)
         self.frame = None
+        if option_summary is not None:
+            self.step = option_summary.wrap_step(self.step)
 
     def reset(self):
         options = TrackingOptions(max_speed_mps=self.vehicle.max_speed)
@@ -244,6 +254,8 @@ class TwoCarOvertakingEnv:
             raise RuntimeError('reset a nonterminal session before stepping')
         started = perf_counter()
         ego, lead = self.frame['ego_state'], self.frame['lead_state']
+        if self.option_summary is not None:
+            self.option_summary.begin_source(ego, lead)
         race_options = []
         if self.raceline is not None:
             lead = dict(lead, delta_s_unwrapped_m=lead['delta_s_local_m'])
@@ -254,6 +266,9 @@ class TwoCarOvertakingEnv:
                 pp, speed, race_options, decision = self.selector.try_raceline(self.raceline, ego, lead)
                 if pp is not None:
                     plan = self._make_plan(ego, lead) if self.raceline_candidates else None
+                    if self.option_summary is not None:
+                        self.option_summary.attach_plan(plan)
+                        self.option_summary.finish_source()
                     observations, actions, diagnostic, updates = self._step_with_steering_updates(None, speed, pp)
                     self.control_step += 1
                     frame = self._observe(observations)
@@ -262,6 +277,8 @@ class TwoCarOvertakingEnv:
                                 steering_updates=updates, decision=decision, raceline_xy=pp.path.tolist(),
                                 cycle_wall_time_s=perf_counter()-started), frame
         plan = self._make_plan(ego, lead)
+        if self.option_summary is not None:
+            self.option_summary.attach_plan(plan)
         passes_before = self.selector.completed_passes if self.raceline is not None else None
         if self.raceline is not None:
             start, end = self.race_pass_wait_zone
@@ -277,6 +294,8 @@ class TwoCarOvertakingEnv:
                                       pass_start_allowed=pass_start_allowed,
                                       raceline_rejected=bool(race_options))
             choice['costs']['options'][:0] = race_options
+        if self.option_summary is not None:
+            self.option_summary.finish_source()
         selected_id = choice['selected_candidate_id']
         path = next((p for p in plan['paths'] if p['candidate_id'] == selected_id
                      and p['sampled_valid'] and p.get('footprint_sampled_valid')), None)

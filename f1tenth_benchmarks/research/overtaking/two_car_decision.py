@@ -5,6 +5,8 @@ from time import perf_counter
 
 import numpy as np
 
+from .native_option_summary_v1 import guard_option_summary
+
 
 class CurveSpeedLimit:
     """Periodic speed ceiling that reserves braking distance before bends."""
@@ -35,7 +37,7 @@ class CurveSpeedLimit:
 class OvertakingSelector:
     """Filter predicted wall and pair conflicts before ranking candidate/speed pairs."""
 
-    def __init__(self, geometry, sim, controller, cruise_speed, steer_ticks, confirm_pass=False, curve_speed_control=False, measured_bend_caps=()):
+    def __init__(self, geometry, sim, controller, cruise_speed, steer_ticks, confirm_pass=False, curve_speed_control=False, measured_bend_caps=(), option_summary=None):
         self.geometry = geometry
         self.sim = sim
         self.controller = controller
@@ -52,6 +54,10 @@ class OvertakingSelector:
         self.wall_margin = sim.wall_clearance + .02
         self.follow_gap = 1.15
         self.return_gap = 1.0
+        self.option_summary = option_summary = guard_option_summary(option_summary)
+        if option_summary is not None:
+            option_summary.bind_model(sample_dt_s=self.sample_dt, body_radius_m=self.body.radius,
+                pair_threshold_m=self.pair_margin, wall_threshold_m=self.wall_margin)
         self.reset()
 
     def reset(self):
@@ -71,11 +77,17 @@ class OvertakingSelector:
         times = np.arange(17) * self.sample_dt
         poses, lead_rate = self._predict_lead(lead, times)
         lead_centres = [self.body.centres(pose) for pose in poses]
+        summary = self.option_summary
+        group = summary.begin_group('raceline', times, poses, lead_rate) if summary is not None else None
         segment_m = np.sqrt(pp.l2s)
         path_s = np.r_[0., np.cumsum(segment_m)]
         options = []
         for speed in (ceiling, .85 * ceiling, .70 * ceiling):
+            if summary is not None:
+                summary.begin_option(group, None, speed, reference='raceline')
             result = self._rollout(pp, speed, lead_centres, lead_rate, times, path_s=path_s)
+            if summary is not None:
+                summary.finish_option(result)
             options.append(dict(candidate_id=None, reference='raceline', target_speed_mps=speed, **result))
             if result['safe']:
                 self.mode = 'raceline'
@@ -116,6 +128,10 @@ class OvertakingSelector:
         steer = self.held_steering
         minimum = float('inf')
         first_issue = None
+        summary = self.option_summary
+        checked_start = checked_end = None
+        checked_count = 0
+        termination = 'horizon_reached'
         for i, t in enumerate(times):
             if i:
                 try:
@@ -128,6 +144,8 @@ class OvertakingSelector:
                 except ValueError:
                     if first_issue is None:
                         first_issue = ('lookahead_unavailable', float(t))
+                    if summary is not None:
+                        termination = 'lookahead_unavailable'
                     break
             centres = self.body.centres(car.state[[0, 1, 4]])
             clearance = float(np.linalg.norm(centres[:, None] - lead_centres[i][None, :], axis=2).min()
@@ -138,6 +156,14 @@ class OvertakingSelector:
                     first_issue = ('predicted_pair_clearance', float(t))
                 elif self.sim.map.intersects(centres, self.body.radius + self.wall_margin):
                     first_issue = ('predicted_wall_clearance', float(t))
+            if summary is not None:
+                checked_start = float(t) if checked_start is None else checked_start
+                checked_end = float(t)
+                checked_count += 1
+        if summary is not None:
+            summary.complete_rollout(pp, checked_start_s=checked_start, checked_end_s=checked_end,
+                checked_sample_count=checked_count, requested_count=len(times), termination_reason=termination,
+                polyline_length_m=float(path_s[-1]) if path_s is not None else None)
         final_index = pp.nearest(car.state[:2])[2:]
         if path_s is None:
             s_per_segment = self.controller.config.lookahead_m / (len(pp.path) - 1)
@@ -164,6 +190,8 @@ class OvertakingSelector:
         times = np.arange(max(1, int(horizon / self.sample_dt)) + 1) * self.sample_dt
         poses, lead_rate = self._predict_lead(lead, times)
         lead_centres = [self.body.centres(pose) for pose in poses]
+        summary = self.option_summary
+        group = summary.begin_group('candidates', times, poses, lead_rate) if summary is not None else None
         paths = {p['candidate_id']: p for p in plan_event['paths']}
         options = []
         controllers = {}
@@ -171,6 +199,8 @@ class OvertakingSelector:
         def evaluate(candidate_id, speed, require_lane_room=False):
             path = paths[candidate_id]
             result = dict(candidate_id=candidate_id, target_speed_mps=speed, safe=False)
+            if summary is not None:
+                summary.begin_option(group, candidate_id, speed, path_type=path.get('path_type'))
             if not path['sampled_valid'] or not path.get('footprint_sampled_valid'):
                 result.update(reason='static_rejection', static_reason=path['reason'])
             elif require_lane_room and abs(path['target_d_m'] - lead['frenet']['d']) <= (
@@ -188,6 +218,8 @@ class OvertakingSelector:
                     if (require_lane_room and self.confirm_pass and result['safe']
                             and result['relative_s_progress_m'] <= .05):
                         result.update(safe=False, reason='insufficient_pass_progress')
+            if summary is not None:
+                summary.finish_option(result)
             options.append(result)
             return result
 
