@@ -387,3 +387,89 @@ def test_source_local_geometry_and_grid_evidence_is_not_reused_incorrectly(kind)
         for o in s['options']:o['requested_time_grid_id']='older-run:s0:g0:grid'
     else:s['groups'][0]['lead_prediction_count']=2
     assert not evaluate(args)['comparison_sets']
+
+
+
+def conflicting_pp_fixture(ids=(1,1,1),path_ids=(0,99,0),*,missing_length=False):
+    summary,plan,native,expected=fixture()
+    original={o['candidate_id']:deepcopy(o)for o in summary['options']}
+    native_by={o['candidate_id']:deepcopy(o)for o in native}
+    prefix=summary['options'][0]['evaluation_id'].rsplit('e',1)[0]
+    path_by={p['candidate_id']:deepcopy(p)for p in summary['paths']}
+    alternate=deepcopy(path_by[1]);alternate.update(path_id=prefix+'p99',polyline_length_m=4.)
+    summary['paths'].append(alternate)
+    if missing_length:
+        for path in summary['paths']:path['polyline_length_m']=None
+    summary['options']=[];native=[]
+    for index,(cid,pid)in enumerate(zip(ids,path_ids)):
+        speed=1.-index*.05;record=deepcopy(original[cid]);option=deepcopy(native_by[cid])
+        record.update(option_index=index,evaluation_id=prefix+'e'+str(index),target_speed_mps=speed,
+                      path_id=prefix+'p'+str(pid))
+        option['target_speed_mps']=speed
+        summary['options'].append(record);native.append(option)
+    return summary,plan,native,expected
+
+
+@pytest.mark.parametrize('path_ids',[(0,99,0),(0,99,99)])
+@pytest.mark.parametrize('missing_length',[False,True])
+def test_conflicting_pp_sequence_is_sticky_and_has_reasons(missing_length,path_ids):
+    args=conflicting_pp_fixture(path_ids=path_ids,missing_length=missing_length);before=deepcopy(args);out=evaluate(args)
+    batch=out['adapter']['batches'][0]
+    assert [o['native_summary_contract_valid']for o in batch['options']]==[False,False,False]
+    assert 1 not in batch['tracking_geometry']
+    assert all('conflicting_candidate_pp_identity'in d['reasons']for d in out['adapter']['option_validation'])
+    assert not out['comparison_sets']
+    assert all(o['comparison_status']=='not_comparable'for o in out['results'][0]['options'])
+    assert args==before
+
+
+def test_conflicting_candidate_does_not_poison_other_candidate_or_speed():
+    args=conflicting_pp_fixture(ids=(1,5,1,5,1),path_ids=(0,1,99,1,0));out=evaluate(args)
+    options=out['adapter']['batches'][0]['options']
+    assert [o['native_summary_contract_valid']for o in options]==[False,True,False,True,False]
+    assert all(o['safe']is True and o['reason']is None for o in options)
+    assert set(out['adapter']['batches'][0]['tracking_geometry'])=={5}
+    assert len(out['comparison_sets'])==1
+    ids=out['comparison_sets'][0]['evaluation_ids']
+    assert ids==[options[1]['evaluation_id'],options[3]['evaluation_id']]
+    assert [o['native_safe']for o in out['results'][0]['options']]==[True]*5
+
+
+def test_different_prediction_groups_do_not_share_pp_conflict_scope():
+    args=list(conflicting_pp_fixture(ids=(1,1),path_ids=(0,99)))
+    summary=args[0];other=deepcopy(summary['groups'][0])
+    other['prediction_group_id']=other['prediction_group_id'].rsplit('g',1)[0]+'g1'
+    other['requested_time_grid_id']=other['prediction_group_id']+':grid'
+    summary['groups'].append(other);summary['options'][1].update(
+        prediction_group_id=other['prediction_group_id'],requested_time_grid_id=other['requested_time_grid_id'])
+    out=evaluate(args)
+    assert len(out['adapter']['batches'])==2
+    assert all(b['options'][0]['native_summary_contract_valid']for b in out['adapter']['batches'])
+
+
+
+def test_same_pp_identity_two_speeds_remains_eligible():
+    args=conflicting_pp_fixture(ids=(1,1),path_ids=(0,0));before=deepcopy(args);out=evaluate(args)
+    options=out['adapter']['batches'][0]['options']
+    assert all(o['native_summary_contract_valid']for o in options)
+    assert len({o['target_speed_mps']for o in options})==2
+    assert len(out['comparison_sets'])==1
+    assert all(row['comparison_status']=='eligible_for_exploratory_features'for row in out['results'][0]['options'])
+    assert args==before
+
+
+def test_distinct_plan_calls_do_not_leak_conflict_scope():
+    # Synthetic independent valid Plan views; never blend two Plans into one summary.
+    first=conflicting_pp_fixture(ids=(1,5),path_ids=(0,1))
+    second=deepcopy(first);summary,plan,native,expected=second
+    plan['plan_id']=9;summary['source']['plan_id']=9
+    for group in summary['groups']:group['source_plan_id']=9
+    for path in summary['paths']:path['source_plan_id']=9
+    for option in summary['options']:option['source_plan_id']=9
+    alternate=next(path['path_id']for path in summary['paths']if path['path_id'].endswith('p99'))
+    summary['options'][0]['path_id']=alternate
+    a=evaluate(first);b=evaluate(second)
+    assert a['adapter']['batches'][0]['source']['plan_id']!=b['adapter']['batches'][0]['source']['plan_id']
+    for result in (a,b):
+        assert len(result['comparison_sets'])==1
+        assert all(o['native_summary_contract_valid']for o in result['adapter']['batches'][0]['options'])

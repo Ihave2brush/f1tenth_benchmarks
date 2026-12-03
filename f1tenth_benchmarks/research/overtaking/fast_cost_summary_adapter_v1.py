@@ -50,7 +50,7 @@ def adapt_native_option_summary(summary,plan,native_options,*,expected_source):
     if errors:return reject(errors)
     groups={g['prediction_group_id']:g for g in summary.get('groups',[])}
     paths={p['path_id']:p for p in summary.get('paths',[])}
-    seen=set();batches={};diagnostics=[]
+    seen=set();batches={};diagnostics=[];path_identities={};conflicts={}
     for index,record in enumerate(summary.get('options',[])):
         reasons=list(errors);native=native_options[index]if index<len(native_options)else{}
         if (record.get('option_index')!=index or record.get('candidate_id')!=native.get('candidate_id')
@@ -98,6 +98,8 @@ def adapt_native_option_summary(summary,plan,native_options,*,expected_source):
         key=(group['prediction_group_id']if valid_group else None,source['plan_id'])
         if key not in batches:
             batches[key]=dict(source=source,native_source=dict(source),plan=group_plan,options=[],tracking_geometry={})
+            path_identities[key]={};conflicts[key]=set()
+        if record['candidate_id']in conflicts[key]:reasons.append('conflicting_candidate_pp_identity')
         option=dict(native,option_index=record.get('option_index'),evaluation_id=eid,prediction_group_id=group['prediction_group_id']if valid_group else None,
             requested_time_grid_id=group['requested_time_grid_id']if valid_group else None,
             requested_horizon_s=requested,checked_horizon_s=record.get('checked_end_s'),checked_start_s=record.get('checked_start_s'),
@@ -108,14 +110,24 @@ def adapt_native_option_summary(summary,plan,native_options,*,expected_source):
             if (path.get('candidate_id')!=record.get('candidate_id')or path.get('source_plan_id')!=record.get('source_plan_id')
                     or path.get('reference_only')is not record.get('reference_only')or not path['path_id'].startswith(prefix+'p')):
                 option['native_summary_contract_valid']=False;reasons.append('pp_path_identity_mismatch')
-            elif path.get('polyline_length_m')is not None:
-                previous=batches[key]['tracking_geometry'].get(record['candidate_id'])
-                if previous is not None and previous['path_id']!=path['path_id']:
+            else:
+                cid=record['candidate_id'];previous=path_identities[key].get(cid)
+                if previous is not None and previous!=path['path_id']:
+                    conflicts[key].add(cid)
+                    batches[key]['tracking_geometry'].pop(cid,None)
+                    option['native_summary_contract_valid']=False
                     for old in batches[key]['options']:
-                        if old.get('candidate_id')==record['candidate_id']:old['native_summary_contract_valid']=False
+                        if old.get('candidate_id')==cid:
+                            old['native_summary_contract_valid']=False
+                            for diagnostic in diagnostics:
+                                if (diagnostic['evaluation_id']==old['evaluation_id']
+                                        and 'conflicting_candidate_pp_identity'not in diagnostic['reasons']):
+                                    diagnostic['reasons'].append('conflicting_candidate_pp_identity')
                     reasons.append('conflicting_candidate_pp_identity')
                 else:
-                    batches[key]['tracking_geometry'][record['candidate_id']]=dict(polyline_length_m=path['polyline_length_m'],path_id=path['path_id'])
+                    path_identities[key][cid]=path['path_id']
+                    if path.get('polyline_length_m')is not None:
+                        batches[key]['tracking_geometry'][cid]=dict(polyline_length_m=path['polyline_length_m'],path_id=path['path_id'])
         diagnostics.append(dict(evaluation_id=eid,reasons=reasons))
     return dict(errors=errors,batches=list(batches.values()),option_validation=diagnostics,
                 verification='same_call_metadata_consistency_not_content_or_historical_authentication')
