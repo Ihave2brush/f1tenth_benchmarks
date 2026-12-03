@@ -37,7 +37,8 @@ class CurveSpeedLimit:
 class OvertakingSelector:
     """Filter predicted wall and pair conflicts before ranking candidate/speed pairs."""
 
-    def __init__(self, geometry, sim, controller, cruise_speed, steer_ticks, confirm_pass=False, curve_speed_control=False, measured_bend_caps=(), option_summary=None):
+    def __init__(self, geometry, sim, controller, cruise_speed, steer_ticks, confirm_pass=False, curve_speed_control=False, measured_bend_caps=(), option_summary=None,
+                 cost_policy=None, cost_domain=None, cost_source_context=None):
         self.geometry = geometry
         self.sim = sim
         self.controller = controller
@@ -58,6 +59,18 @@ class OvertakingSelector:
         if option_summary is not None:
             option_summary.bind_model(sample_dt_s=self.sample_dt, body_radius_m=self.body.radius,
                 pair_threshold_m=self.pair_margin, wall_threshold_m=self.wall_margin)
+        self.cost_policy = cost_policy
+        self.cost_domain = cost_domain
+        self.cost_source_context = dict(cost_source_context) if cost_source_context is not None else None
+        self._weighted = None
+        if cost_policy is not None:
+            from . import fast_cost_selector_v1 as weighted
+            if not isinstance(cost_policy, weighted.WeightedFastCostPolicyV1):
+                raise ValueError('explicit weighted policy required')
+            cost_policy.validate()
+            if self.option_summary is None or self.cost_source_context is None:
+                raise ValueError('weighted selection requires a guarded observer and source context')
+            self._weighted = weighted
         self.reset()
 
     def reset(self):
@@ -178,7 +191,7 @@ class OvertakingSelector:
                     first_rejection_s=first_issue[1] if first_issue else None, min_pair_clearance_m=minimum,
                     relative_s_progress_m=relative_progress)
 
-    def __call__(self, plan_event, ego, lead, *, pass_start_allowed=True):
+    def __call__(self, plan_event, ego, lead, *, pass_start_allowed=True, native_option_prefix=()):
         started = perf_counter()
         config = self.controller.config
         cruise_speed = self.cruise_speed if self.speed_limit is None else self.speed_limit.at(ego['frenet']['s_wrapped'])
@@ -195,8 +208,23 @@ class OvertakingSelector:
         paths = {p['candidate_id']: p for p in plan_event['paths']}
         options = []
         controllers = {}
+        cost_enabled = self.cost_policy is not None
+        if cost_enabled:
+            if self._weighted is None:
+                from . import fast_cost_selector_v1 as weighted
+                self._weighted = weighted
+            try:
+                source = dict(self.cost_source_context or {}, source_control_step=ego.get('control_step'),
+                    source_sim_time_s=ego.get('sim_time_s'), source_pose=list(ego.get('pose', [])),
+                    plan_id=plan_event.get('plan_id'))
+            except (TypeError, ValueError):
+                source = dict(source_control_step=ego.get('control_step'),plan_id=plan_event.get('plan_id'))
+            cost_pools = []
+            cost_tokens = {}
+            native_rollout_s = 0.
 
         def evaluate(candidate_id, speed, require_lane_room=False):
+            nonlocal native_rollout_s
             path = paths[candidate_id]
             result = dict(candidate_id=candidate_id, target_speed_mps=speed, safe=False)
             if summary is not None:
@@ -214,22 +242,71 @@ class OvertakingSelector:
                 except ValueError as exc:
                     result.update(reason='invalid_tracking_path', static_reason=str(exc))
                 else:
-                    result.update(self._rollout(pp, speed, lead_centres, lead_rate, times))
+                    if cost_enabled:
+                        rollout_started = perf_counter()
+                        try:
+                            result.update(self._rollout(pp, speed, lead_centres, lead_rate, times))
+                        finally:
+                            native_rollout_s += perf_counter() - rollout_started
+                    else:
+                        result.update(self._rollout(pp, speed, lead_centres, lead_rate, times))
                     if (require_lane_room and self.confirm_pass and result['safe']
                             and result['relative_s_progress_m'] <= .05):
                         result.update(safe=False, reason='insufficient_pass_progress')
             if summary is not None:
-                summary.finish_option(result)
+                token = summary.finish_option(result)
+                if cost_enabled:
+                    cost_tokens[id(result)] = token
             options.append(result)
             return result
 
         def best_side(ids, speed, require_lane_room=False):
+            first_option = len(options) if cost_enabled else 0
+            if cost_enabled:
+                namespace = group.get('prediction_group_id') if isinstance(group,dict) else None
+                pool_id = (namespace or ('unavailable-source:' + str(summary.sequence))) + ':pool:' + str(len(cost_pools))
+                summary.begin_pool(pool_id)
             safe = [opt for i in ids if (opt := evaluate(i, speed, require_lane_room))['safe']]
             if not safe:
-                return None
-            clearance = max(opt['min_pair_clearance_m'] for opt in safe)
-            comparable = [opt for opt in safe if opt['min_pair_clearance_m'] >= clearance - .015]
-            return max(comparable, key=lambda opt: (opt['relative_s_progress_m'], -abs(opt['candidate_id']-3)))
+                native_choice = None
+            else:
+                clearance = max(opt['min_pair_clearance_m'] for opt in safe)
+                comparable = [opt for opt in safe if opt['min_pair_clearance_m'] >= clearance - .015]
+                native_choice = max(comparable, key=lambda opt: (opt['relative_s_progress_m'], -abs(opt['candidate_id']-3)))
+            if not cost_enabled:
+                return native_choice
+            # Scope contains exactly this actual best_side call, never all source options.
+            native_pool = options[first_option:]
+            tokens = [cost_tokens.get(id(option)) for option in native_pool]
+            enriched = []
+            for option, token in zip(native_pool, tokens):
+                enriched.append(dict(option, evaluation_id=getattr(token, 'evaluation_id', None),
+                    option_index=getattr(token, 'option_index', None)))
+            native_identity = next((record for option, record in zip(native_pool, enriched)
+                                    if option is native_choice), None)
+            cost_started = perf_counter()
+            try:
+                trace = self._weighted.evaluate_completed_pool_v1(summary, tokens, source, plan_event,
+                    list(native_option_prefix) + options, enriched, self.cost_policy,
+                    self.cost_domain, pool_id, native_identity)
+                returned = trace['pool_returned_option']
+                chosen = (native_choice if trace['cost_fallback'] else
+                    next((option for option, record in zip(native_pool, enriched)
+                          if returned is not None and record['evaluation_id'] == returned['evaluation_id']
+                          and option['safe'] is True), None))
+                if returned is not None and chosen is None:
+                    raise ValueError('weighted result outside native safe pool')
+            except Exception as error:
+                trace = self._weighted.native_fallback_result(enriched, native_identity, source, pool_id,
+                    'cost_exception:' + type(error).__name__, self.cost_policy)
+                trace.update(feature_rows=[], native_options=enriched,
+                    timing=dict(cost_total_s=perf_counter()-cost_started))
+                chosen = native_choice
+            trace.update(require_lane_room=require_lane_room, target_speed_mps=speed,
+                         candidate_order=list(ids))
+            summary.end_pool()
+            cost_pools.append(trace)
+            return chosen
 
         def safe_follow(speed, ceiling):
             speeds = sorted({speed, min(speed, ceiling), .5 * min(speed, ceiling)}, reverse=True)
@@ -312,7 +389,7 @@ class OvertakingSelector:
         self.mode = mode
         cid = selected['candidate_id'] if selected else None
         speed = selected['target_speed_mps'] if selected else 0.
-        return dict(selected_candidate_id=cid, selected_path=paths.get(cid), target_speed_mps=speed,
+        output = dict(selected_candidate_id=cid, selected_path=paths.get(cid), target_speed_mps=speed,
                     selection_reason=mode, costs=dict(options=options), decision=dict(
                         mode=mode, side=self.side, completed_passes=self.completed_passes,
                         pending_side=self.pending_side, pending_steps=self.pending_steps,
@@ -321,3 +398,11 @@ class OvertakingSelector:
                         lead_s_rate_mps=float(lead_rate), lead_prediction_poses=poses.tolist(),
                         sample_dt_s=self.sample_dt, horizon_s=float(times[-1]),
                         wall_time_s=perf_counter()-started))
+        if cost_enabled:
+            output['cost_selection'] = self._weighted.finalize_selection_v1(cost_pools,
+                next((p['source'] for p in cost_pools if p.get('source',{}).get('source_epoch') is not None), source),
+                self.cost_policy, cid, speed, mode, pending_steps=self.pending_steps,
+                native_rollout_s=native_rollout_s)
+            output['cost_selection']['timing']['result_ready_s'] = perf_counter()-started
+            output['decision']['wall_time_s'] = perf_counter()-started
+        return output

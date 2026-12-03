@@ -5,7 +5,7 @@ from time import perf_counter
 
 import numpy as np
 
-from .native_option_summary_v1 import guard_option_summary
+from .native_option_summary_v1 import guard_option_summary, NativeOptionSummaryV1
 from scipy.interpolate import BSpline
 
 from ..collision.discs import OccupancyMap
@@ -91,7 +91,15 @@ class TwoCarOvertakingEnv:
                  budget_s=.04, wall_clearance=.05, pair_clearance=.05,
                  selector=select_candidate_default, phase=1, original_esp_control=False, path_lookahead_m=3.,
                  rolling_start=False, curve_speed_control=False, measured_bend_caps=(),
-                 raceline_path=None, raceline_speed=None, raceline_candidates=True, option_summary=None):
+                 raceline_path=None, raceline_speed=None, raceline_candidates=True, option_summary=None,
+                 cost_policy=None, cost_domain_context=None, cost_run_id=None):
+        if cost_policy is not None:
+            from .fast_cost_selector_v1 import WeightedFastCostPolicyV1
+            if phase != 2 or not isinstance(cost_policy, WeightedFastCostPolicyV1):
+                raise ValueError('weighted cost requires Phase 2 and an explicit valid policy')
+            cost_policy.validate()
+        self.cost_policy = cost_policy
+        self.last_cost_selection = None
         self.track = track
         self.geometry = track.geometry
         self.length = self.geometry.curve.L
@@ -144,7 +152,21 @@ class TwoCarOvertakingEnv:
         if phase not in (1, 2):
             raise ValueError('invalid overtaking phase')
         self.domain, self.budget_s, self.phase = domain, budget_s, phase
+        cost_context = None
+        cost_source_context = None
+        if cost_policy is not None:
+            from .fast_cost_v1 import FastDomainContext
+            if option_summary is None:
+                from uuid import uuid4
+                option_summary = NativeOptionSummaryV1(cost_run_id or ('weighted-' + uuid4().hex))
+            cost_context = cost_domain_context if cost_domain_context is not None else FastDomainContext.from_domain(
+                domain, geometry_id=self.geometry.geometry_id,
+                geometry_revision=track.provenance['manifest_sha256'])
         self.option_summary = option_summary = guard_option_summary(option_summary)
+        if cost_policy is not None:
+            cost_source_context = dict(run_id=option_summary.observer.run_id, map_id=self.map_id,
+                geometry_id=self.geometry.geometry_id, geometry_revision=track.provenance['manifest_sha256'],
+                frame_id=track.manifest['frame_id'])
         if option_summary is not None:
             if phase != 2:
                 raise ValueError('option summary requires Phase 2')
@@ -152,13 +174,16 @@ class TwoCarOvertakingEnv:
                 geometry_revision=track.provenance['manifest_sha256'], frame_id=track.manifest['frame_id'])
         self.selector = (OvertakingSelector(self.geometry, self.sim, self.ego, ego_speed, self.steer_ticks,
                                             confirm_pass=original_esp_control, curve_speed_control=curve_speed_control,
-                                            measured_bend_caps=measured_bend_caps, option_summary=option_summary)
+                                            measured_bend_caps=measured_bend_caps, option_summary=option_summary,
+                                            cost_policy=cost_policy, cost_domain=cost_context,
+                                            cost_source_context=cost_source_context)
                          if phase == 2 else selector)
         self.frame = None
         if option_summary is not None:
             self.step = option_summary.wrap_step(self.step)
 
     def reset(self):
+        self.last_cost_selection = None
         if self.option_summary is not None:
             self.option_summary.invalidate('env_reset')
         options = TrackingOptions(max_speed_mps=self.vehicle.max_speed)
@@ -255,6 +280,7 @@ class TwoCarOvertakingEnv:
         if self.frame is None or self.frame['terminal_reason'] is not None:
             raise RuntimeError('reset a nonterminal session before stepping')
         started = perf_counter()
+        self.last_cost_selection = None
         ego, lead = self.frame['ego_state'], self.frame['lead_state']
         if self.option_summary is not None:
             self.option_summary.begin_source(ego, lead)
@@ -274,6 +300,13 @@ class TwoCarOvertakingEnv:
                     observations, actions, diagnostic, updates = self._step_with_steering_updates(None, speed, pp)
                     self.control_step += 1
                     frame = self._observe(observations)
+                    if self.cost_policy is not None:
+                        from .fast_cost_selector_v1 import finalize_selection_v1
+                        source=dict(self.selector.cost_source_context,source_control_step=ego['control_step'],
+                            source_sim_time_s=ego['sim_time_s'],source_pose=list(ego['pose']),
+                            plan_id=plan.get('plan_id') if plan else None)
+                        self.last_cost_selection=finalize_selection_v1([],source,self.cost_policy,None,speed,'raceline',
+                            result_ready_s=perf_counter()-started)
                     return dict(plan=plan, selected_candidate_id=None, selection_reason='raceline',
                                 costs=dict(options=race_options), actions=actions, ego_control=diagnostic,
                                 steering_updates=updates, decision=decision, raceline_xy=pp.path.tolist(),
@@ -285,7 +318,9 @@ class TwoCarOvertakingEnv:
         if self.raceline is not None:
             start, end = self.race_pass_wait_zone
             pass_start_allowed = not start <= ego['frenet']['s_wrapped'] < end
-            choice = self.selector(plan, ego, lead, pass_start_allowed=pass_start_allowed)
+            choice = (self.selector(plan, ego, lead, pass_start_allowed=pass_start_allowed,
+                                   native_option_prefix=race_options) if self.cost_policy is not None else
+                      self.selector(plan, ego, lead, pass_start_allowed=pass_start_allowed))
         else:
             choice = self.selector(plan, ego, lead)
         if self.raceline is not None:
@@ -296,6 +331,8 @@ class TwoCarOvertakingEnv:
                                       pass_start_allowed=pass_start_allowed,
                                       raceline_rejected=bool(race_options))
             choice['costs']['options'][:0] = race_options
+        if self.cost_policy is not None:
+            choice['cost_selection']['timing']['source_to_selection_ready_s'] = perf_counter()-started
         if self.option_summary is not None:
             self.option_summary.finish_source()
         selected_id = choice['selected_candidate_id']
@@ -321,4 +358,7 @@ class TwoCarOvertakingEnv:
             transition['steering_updates'] = updates
         if self.phase == 2:
             transition['decision'] = choice['decision']
+        if self.cost_policy is not None:
+            self.last_cost_selection = choice['cost_selection']
+            self.last_cost_selection['timing']['full_step_s'] = perf_counter()-started
         return transition, frame

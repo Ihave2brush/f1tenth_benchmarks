@@ -5,6 +5,7 @@ No poses/time-series rollout is copied. PP references are source-bounded and
 excluded from the small owned snapshot.
 """
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import wraps
 import math
 import numpy as np
@@ -17,6 +18,18 @@ def finite(x):
 
 
 def value(x):return float(x)if finite(x)else None
+
+
+@dataclass(frozen=True)
+class NativeEvaluationTokenV1:
+    evaluation_id: str
+    prediction_group_id: str
+    source_epoch: int
+    option_index: int
+    _issuer: object
+    _sequence: int
+    pool_id: str
+    _pool_sequence: int
 
 
 class NativeOptionSummaryV1:
@@ -113,7 +126,10 @@ class NativeOptionSummaryV1:
             relative_s_progress_m=value(result.get('relative_s_progress_m')))
         if not self.active['rollout_attempted']:
             self.active['termination_reason']='not_run:'+str(result.get('reason')or'unknown')
+        token=(self.active['evaluation_id'],self.active['prediction_group_id'],
+               self.data['source']['source_epoch'],self.active['option_index'])
         self.data['options'].append(self.active);self.active=None
+        return token
 
     def finish_source(self):
         self.pp_cache.clear()  # release PP ownership; data contains scalar summaries only
@@ -138,12 +154,21 @@ class OptionSummaryGuardV1:
         self.failure = None
         self.initialization_failure = None
         self.sequence = -1
+        self._token_issuer = object()
+        self._issued_tokens = {}
+        self._source_finished = True
+        self._option_active = False
+        self._active_pool_id = None
+        self._pool_sequence = 0
 
     def _release(self, *, discard=False):
         # Base recorder storage only: do not call another user callback to clean up.
         self.observer.pp_cache = {}
         self.observer.active = None
+        self._option_active = False
         if discard:
+            self._active_pool_id = None
+            self._issued_tokens.clear()
             self.observer.data = None
 
     def _failed(self, name, error):
@@ -170,6 +195,7 @@ class OptionSummaryGuardV1:
         failures; the next begin_source establishes a fresh source epoch.
         """
         self.source = None
+        self._source_finished = True
         self.failure = reason
         self._release(discard=True)
 
@@ -183,6 +209,7 @@ class OptionSummaryGuardV1:
     def begin_source(self, ego, lead):
         self._release(discard=True)
         self.sequence += 1
+        self._source_finished = False
         self.failure = self.initialization_failure
         # This header belongs to the attempted current source even if begin_source
         # fails before the observer writes anything. It creates no evaluation IDs.
@@ -200,16 +227,90 @@ class OptionSummaryGuardV1:
         return self._invoke('begin_group', *args, **kwargs)
 
     def begin_option(self, *args, **kwargs):
+        self._option_active = True
         return self._invoke('begin_option', *args, **kwargs)
 
     def complete_rollout(self, *args, **kwargs):
         return self._invoke('complete_rollout', *args, **kwargs)
 
     def finish_option(self, result):
-        return self._invoke('finish_option', result)
+        raw = self._invoke('finish_option', result)
+        self._option_active = False
+        if self.failure is not None or self.source is None or raw is None:
+            return None
+        if not isinstance(raw, tuple) or len(raw) != 4:
+            self._failed('finish_option', ValueError('invalid evaluation token'))
+            return None
+        token = NativeEvaluationTokenV1(*raw, self._token_issuer, self.sequence,
+                                       self._active_pool_id, self._pool_sequence)
+        self._issued_tokens[token.evaluation_id] = token
+        return token
+
+    def begin_pool(self, pool_id):
+        """Mark the actual native best_side invocation, without observer callbacks."""
+        self._pool_sequence += 1
+        self._active_pool_id = pool_id
+
+    def end_pool(self):
+        self._active_pool_id = None
+
+    def completed_pool_view(self, tokens, expected_source):
+        """Owned current-source data; completed pool is not a finished source.
+
+        Tokens are process-local capability references, not content signatures.
+        The full snapshot keeps global indices for the existing Fast Adapter.
+        """
+        def invalid(reason):
+            return dict(schema='native_completed_pool_view_v1', version=1,
+                source_complete=False, pool_complete=False, guarded_snapshot=None,
+                pool_evaluation_ids=[], errors=[reason])
+        if self._source_finished or self.source is None or self.failure is not None:
+            return invalid('source_not_active')
+        if self._active_pool_id is None:
+            return invalid('decision_pool_not_active')
+        if self._option_active:
+            return invalid('active_option_not_finished')
+        if not isinstance(tokens, (list, tuple)) or not tokens:
+            return invalid('missing_pool_tokens')
+        for token in tokens:
+            if (not isinstance(token, NativeEvaluationTokenV1)
+                    or token._issuer is not self._token_issuer or token._sequence != self.sequence
+                    or token._pool_sequence != self._pool_sequence or token.pool_id != self._active_pool_id
+                    or self._issued_tokens.get(token.evaluation_id) is not token):
+                return invalid('stale_foreign_or_unissued_pool_token')
+        ids=[token.evaluation_id for token in tokens]
+        if len(set(ids)) != len(ids):
+            return invalid('duplicate_pool_token')
+        issued_ids = {token.evaluation_id for token in self._issued_tokens.values()
+                      if token._sequence == self.sequence
+                      and token._pool_sequence == self._pool_sequence
+                      and token.pool_id == self._active_pool_id}
+        if set(ids) != issued_ids:
+            return invalid('incomplete_pool_token_coverage')
+        data=self.snapshot()
+        if data.get('summary_valid') is not True:
+            return invalid('guarded_summary_invalid')
+        fields=('run_id','map_id','geometry_id','geometry_revision','frame_id',
+                'source_control_step','source_sim_time_s','source_pose','plan_id')
+        if (not isinstance(expected_source, dict)
+                or any(k not in expected_source or data['source'].get(k)!=expected_source[k] for k in fields)):
+            return invalid('pool_source_mismatch')
+        records={row['evaluation_id']:row for row in data['options']}
+        for token in tokens:
+            row=records.get(token.evaluation_id)
+            if (row is None or token.source_epoch!=data['source']['source_epoch']
+                    or token.prediction_group_id!=row['prediction_group_id']
+                    or token.option_index!=row['option_index']):
+                return invalid('pool_token_record_mismatch')
+        return dict(schema='native_completed_pool_view_v1', version=1,
+            source_complete=False, pool_complete=True, guarded_snapshot=data,
+            pool_evaluation_ids=ids, errors=[])
+
 
     def finish_source(self):
         self._invoke('finish_source')
+        self._source_finished = True
+        self._issued_tokens.clear()
         self._release(discard=self.failure is not None)
 
     def wrap_step(self, native_step):
@@ -224,6 +325,8 @@ class OptionSummaryGuardV1:
                 completed = True
                 return result
             finally:
+                self._source_finished = True
+                self._issued_tokens.clear()
                 if not completed:
                     # This is not counted or swallowed as an observer exception.
                     self.failure = 'native_step_aborted'
