@@ -316,7 +316,7 @@ if _os.environ.get('NATIVE_SUMMARY_RUN_NATIVE') == '1':
                         raise RuntimeError('portable native injected fault')
                     return broken
                 return method
-        runs=[];timings={m:[]for m in ('baseline','summary','fault')};fresh=[]
+        runs=[];reset_runs=[];timings={m:[]for m in ('baseline','summary','fault')};fresh=[]
         steps=int(_os.environ.get('NATIVE_SUMMARY_STEPS','3'))
         if not 1<=steps<=10:pytest.fail('NATIVE_SUMMARY_STEPS must be 1..10')
         # Two short scenarios, not a parameter sweep. Each has fresh native Plans.
@@ -388,6 +388,36 @@ if _os.environ.get('NATIVE_SUMMARY_RUN_NATIVE') == '1':
                 for key in ('transition','frame','physics'):assert records['baseline'][key]==produced[i][key]
                 runs.append(dict(case=case_index,source_step=i,records=records))
             assert plans==plans_before
+            old_summary=envs['summary'].option_summary.snapshot()
+            old_ids={o['evaluation_id']for o in old_summary['options']}
+            reset_records={};reset_counters={}
+            for mode,env in envs.items():
+                before=env.option_summary.failures_total if mode!='baseline'else None
+                first=env.reset();second=env.reset()
+                assert clean(first)==clean(second)
+                reset_records[mode]=dict(frame=clean(second),physics=physical(env))
+                if mode!='baseline':
+                    guard=env.option_summary;snapshot=guard.snapshot()
+                    assert snapshot['source']is None and not snapshot['summary_valid']
+                    assert snapshot['options']==snapshot['groups']==snapshot['paths']==[]
+                    assert guard.failures_total==before
+                    assert observers[mode].data is None and not observers[mode].pp_cache
+                    assert observers[mode].active is None
+                    reset_counters[mode]=before
+            for mode in ('summary','fault'):assert reset_records[mode]==reset_records['baseline']
+            recovered={}
+            for mode,env in envs.items():
+                env._make_plan=lambda *a,p=plans[0],**k:deepcopy(p)
+                transition,frame=env.step()
+                recovered[mode]=dict(transition=strip(clean(transition)),frame=clean(frame),physics=physical(env))
+            for mode in ('summary','fault'):assert recovered[mode]==recovered['baseline']
+            new_summary=envs['summary'].option_summary.snapshot()
+            assert new_summary['summary_valid']and new_summary['source']['source_control_step']==0
+            assert new_summary['source']['source_epoch']>old_summary['source']['source_epoch']
+            assert not old_ids.intersection(o['evaluation_id']for o in new_summary['options'])
+            reset_runs.append(dict(case=case_index,reset_control_physics_equal=True,
+                previous_epoch=old_summary['source']['source_epoch'],next_epoch=new_summary['source']['source_epoch'],
+                new_option_count=len(new_summary['options']),failure_counters_before_next_step=reset_counters))
         # Separately instrument snapshot allocation; do not contaminate timing with tracemalloc.
         guard=envs['summary'].option_summary;gc.collect();tracemalloc.start();guard.snapshot()
         snapshot_peak=tracemalloc.get_traced_memory()[1];tracemalloc.stop()
@@ -395,6 +425,7 @@ if _os.environ.get('NATIVE_SUMMARY_RUN_NATIVE') == '1':
             for key in rows[0]}for mode,rows in timings.items()}
         result=dict(map=map_name,source_steps=len(runs),native_control_physics_equal=True,
             initialization_s=startup_s,fresh_full_step=percentiles(fresh),metrics=stats,timings=timings,runs=runs,
+            reset_runs=reset_runs,reset_control_physics_equal=True,
             snapshot_python_peak_bytes=snapshot_peak,rss_highwater_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if resource is not None else None,
             scope='fixed-Plan timings exclude generation; callback subtotal includes snapshot dispatch, excludes per-grid scalar tracking; no cost computation',
             inspection_only=True,planning_allowed=False,formal_comparison_qualified=False,total_cost=None)
@@ -428,3 +459,62 @@ def test_native_failure_before_begin_source_does_not_return_old_header():
     assert unavailable['source']is None and unavailable['options']==[]
     assert unavailable['observer_failure_reason']=='native_step_aborted'
     assert unavailable['observer_failures_total']==0
+
+
+
+def test_guard_invalidate_discards_owned_source_and_never_reuses_ids():
+    import weakref
+    observer=NativeOptionSummaryV1('reset-owned')
+    guard,old=guarded_cycle(observer,step=0)
+    ego,lead=states();guard.begin_source(ego,lead);guard.begin_option(None,1,1.)
+    pp=PP();reference=weakref.ref(pp)
+    guard.complete_rollout(pp,checked_start_s=0.,checked_end_s=.05,
+        checked_sample_count=2,requested_count=2,termination_reason='horizon_reached')
+    assert observer.pp_cache and observer.active is not None
+    del pp
+    guard.invalidate('env_reset')
+    snap=guard.snapshot()
+    assert snap['source']is None and not snap['summary_valid']
+    assert snap['observer_failure_reason']=='env_reset'
+    assert snap['options']==snap['groups']==snap['paths']==[]
+    assert observer.data is None and observer.active is None and not observer.pp_cache
+    assert reference()is None
+    guard,good=guarded_cycle(guard,step=0)
+    assert good['summary_valid']and good['source']['source_control_step']==0
+    assert good['source']['source_epoch']>old['source']['source_epoch']
+    assert good['options'][0]['evaluation_id']!=old['options'][0]['evaluation_id']
+    assert good['groups'][0]['prediction_group_id']!=old['groups'][0]['prediction_group_id']
+
+
+@pytest.mark.parametrize('fault',[None,'begin_option','bind_model'])
+def test_repeated_invalidate_preserves_lifetime_counters_and_initialization_fault(fault):
+    observer=NativeOptionSummaryV1('reset-counters')if fault is None else failing_observer(fault)
+    guard,old=guarded_cycle(observer)
+    counters=(guard.failures_total,dict(guard.failures_by_callback),guard.initialization_failure)
+    epoch=observer.epoch
+    for _ in range(3):
+        guard.invalidate('env_reset');snap=guard.snapshot()
+        assert not snap['summary_valid']and snap['source']is None and not snap['options']
+        assert (guard.failures_total,guard.failures_by_callback,guard.initialization_failure)==counters
+        assert observer.epoch==epoch
+    guard.begin_source(*states());fresh=guard.snapshot()
+    assert fresh['summary_valid']==(fault!='bind_model')
+    if fault=='bind_model':assert fresh['observer_failure_reason']=='bind_model:RuntimeError'
+    assert fresh['observer_failures_total']==old['observer_failures_total']
+
+
+@pytest.mark.parametrize('failure_point',['tracker','sim'])
+def test_public_reset_invalidates_before_native_reset_error(failure_point,monkeypatch):
+    from f1tenth_benchmarks.research.overtaking import two_car_env as module
+    observer=NativeOptionSummaryV1('reset-abort');guard,old=guarded_cycle(observer)
+    assert old['summary_valid']
+    def fail(*a,**k):raise RuntimeError('native reset failed')
+    monkeypatch.setattr(module,'CoreLapTracker',fail if failure_point=='tracker'else lambda *a,**k:object())
+    monkeypatch.setattr(module,'BudgetedDomainGenerator',lambda *a,**k:object())
+    env=NS(option_summary=guard,vehicle=NS(max_speed=1.2),geometry=NS(reference=lambda s:dict(xy=[s,0.],psi=0.)),
+        track=NS(control_path=np.array([[0.,0.],[1.,0.]])),start_s=[0.,1.],domain=object(),
+        budget_s=.01,phase=2,length=10.,initial_speeds=None,sim=NS(reset=fail))
+    with pytest.raises(RuntimeError,match='native reset failed'):module.TwoCarOvertakingEnv.reset(env)
+    snap=guard.snapshot();assert not snap['summary_valid']and snap['source']is None
+    assert snap['options']==snap['groups']==snap['paths']==[]
+    assert snap['observer_failures_total']==0
