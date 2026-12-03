@@ -74,7 +74,7 @@ python -m pip install numpy==1.22.0 pytest==8.3.5
 python -m pytest -q tests/research/test_native_option_summary_v1.py
 ```
 
-Expected: 40 synthetic tests. The optional two native tests are not collected
+Expected: 46 synthetic tests. The optional two native tests are not collected
 unless explicitly enabled below; they are not silently reported as passed or
 skipped. No historical git object, private archive or Fast Cost is needed.
 
@@ -96,7 +96,7 @@ NATIVE_SUMMARY_RUN_NATIVE=1 python -m pytest -q -s tests/research/test_native_op
 ```
 
 Choose a new report directory (JSON files use exclusive creation). Expected:
-2 native tests passed, 40 unit tests deselected. Native tests use two short cases
+2 native tests passed, 46 unit tests deselected. Native tests use two short cases
 per map with 1..10 configurable steps, generate genuinely new Plans once, then
 rotate baseline/Summary/fault runs using fixed Plans. They compare native
 selected candidates, safe/reason, actions, physical states, steering buffers,
