@@ -159,6 +159,8 @@ class TwoCarOvertakingEnv:
             self.step = option_summary.wrap_step(self.step)
 
     def reset(self):
+        if self.option_summary is not None:
+            self.option_summary.invalidate('env_reset')
         options = TrackingOptions(max_speed_mps=self.vehicle.max_speed)
         self.trackers = [CoreLapTracker(self.geometry, self.track.control_path, frenet_options=options)
                          for _ in self.start_s]

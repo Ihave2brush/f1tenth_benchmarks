@@ -163,6 +163,16 @@ class OptionSummaryGuardV1:
             self._failed(name, error)
             return None
 
+    def invalidate(self, reason='env_reset'):
+        """Discard delivery state without rewinding IDs or lifetime counters.
+
+        No observer callback is executed. Keep context/model and initialization
+        failures; the next begin_source establishes a fresh source epoch.
+        """
+        self.source = None
+        self.failure = reason
+        self._release(discard=True)
+
     def bind_context(self, **context):
         self.context = dict(context)
         return self._invoke('bind_context', **context)

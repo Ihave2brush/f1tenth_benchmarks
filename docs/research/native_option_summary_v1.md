@@ -74,7 +74,7 @@ python -m pip install numpy==1.22.0 pytest==8.3.5
 python -m pytest -q tests/research/test_native_option_summary_v1.py
 ```
 
-Expected: 40 synthetic tests. The optional two native tests are not collected
+Expected: 46 synthetic tests. The optional two native tests are not collected
 unless explicitly enabled below; they are not silently reported as passed or
 skipped. No historical git object, private archive or Fast Cost is needed.
 
@@ -96,7 +96,7 @@ NATIVE_SUMMARY_RUN_NATIVE=1 python -m pytest -q -s tests/research/test_native_op
 ```
 
 Choose a new report directory (JSON files use exclusive creation). Expected:
-2 native tests passed, 40 unit tests deselected. Native tests use two short cases
+2 native tests passed, 46 unit tests deselected. Native tests use two short cases
 per map with 1..10 configurable steps, generate genuinely new Plans once, then
 rotate baseline/Summary/fault runs using fixed Plans. They compare native
 selected candidates, safe/reason, actions, physical states, steering buffers,
@@ -147,3 +147,17 @@ eligibility, weights, ranking, ROS 2 messages, Jetson timing and production
 supervisor are outside this PR. Complete timing below 100 ms is not guaranteed.
 The opt-in observer increases some CPU/allocation; performance must be measured
 with native workloads and tail variability, not inferred from callback medians.
+
+
+## Reset lifecycle
+
+`TwoCarOvertakingEnv.reset()` invalidates the guarded delivery before any native
+reset operation, including operations that may raise. Until a new successful
+source is recorded, `snapshot()` is unavailable with source=null and empty
+options/groups/paths. PP references, the active option and recorder data are
+released without calling observer callbacks. Repeated resets keep lifetime fault
+counters and initialization-fault state. Source epochs and ID namespaces are not
+rewound, so the next step at control_step=0 does not reuse earlier evaluation IDs.
+The opt-in ESP/new test also checks repeated resets and the next fixed-Plan step
+against disabled native control/physics. The portable suite has 46 tests; native
+opt-in remains 2 tests (46 deselected when selecting only native acceptance).
