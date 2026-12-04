@@ -37,7 +37,7 @@ def adapt_native_option_summary(summary,plan,native_options,*,expected_source):
             or len(expected_source['source_pose'])!=3 or not all(number(x)for x in expected_source['source_pose'])):
         return reject(['missing_or_invalid_expected_source'])
     if any(src.get(k)!=expected_source[k]for k in EXPECTED_FIELDS if k!='source_pose')or tuple(src['source_pose'])!=tuple(expected_source['source_pose']):errors.append('expected_source_mismatch')
-    if any(type(o.get('option_index'))is not int
+    if any('candidate_id'not in o or type(o.get('option_index'))is not int
             or o.get('candidate_id')is not None and type(o['candidate_id'])is not int
             or o.get('source_plan_id')is not None and type(o['source_plan_id'])not in (int,str)
             or any(o.get(k)is not None and not isinstance(o[k],str)for k in ('prediction_group_id','path_id'))for o in summary['options']):
@@ -99,7 +99,7 @@ def adapt_native_option_summary(summary,plan,native_options,*,expected_source):
         if key not in batches:
             batches[key]=dict(source=source,native_source=dict(source),plan=group_plan,options=[],tracking_geometry={})
             path_identities[key]={};conflicts[key]=set()
-        if record['candidate_id']in conflicts[key]:reasons.append('conflicting_candidate_pp_identity')
+        if record.get('candidate_id')in conflicts[key]:reasons.append('conflicting_candidate_pp_identity')
         option=dict(native,option_index=record.get('option_index'),evaluation_id=eid,prediction_group_id=group['prediction_group_id']if valid_group else None,
             requested_time_grid_id=group['requested_time_grid_id']if valid_group else None,
             requested_horizon_s=requested,checked_horizon_s=record.get('checked_end_s'),checked_start_s=record.get('checked_start_s'),
@@ -111,7 +111,7 @@ def adapt_native_option_summary(summary,plan,native_options,*,expected_source):
                     or path.get('reference_only')is not record.get('reference_only')or not path['path_id'].startswith(prefix+'p')):
                 option['native_summary_contract_valid']=False;reasons.append('pp_path_identity_mismatch')
             else:
-                cid=record['candidate_id'];previous=path_identities[key].get(cid)
+                cid=record.get('candidate_id');previous=path_identities[key].get(cid)
                 if previous is not None and previous!=path['path_id']:
                     conflicts[key].add(cid)
                     batches[key]['tracking_geometry'].pop(cid,None)

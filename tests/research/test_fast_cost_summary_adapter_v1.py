@@ -178,6 +178,7 @@ def test_raceline_before_plan_does_not_manufacture_a_candidate_or_plan():
     from types import SimpleNamespace
     _,_,options,_=selector.try_raceline(SimpleNamespace(local_plan=lambda *a:(PP(),1.2)),ego,lead)
     g.finish_source();s=g.snapshot();e={k:s['source'][k]for k in ('run_id','map_id','geometry_id','geometry_revision','frame_id','source_control_step','source_sim_time_s','source_pose')}
+    assert s['options']and all('candidate_id'in o and o['candidate_id']is None for o in s['options'])
     out=evaluate_native_summary_fast_costs(s,None,options,expected_source=e,domain=context(),clearance_ref_m=.2)
     assert not out['adapter']['errors']and not out['comparison_sets']
     assert all(r['candidate_id']is None and r['reference_only']for b in out['results']for r in b['options'])
@@ -473,3 +474,16 @@ def test_distinct_plan_calls_do_not_leak_conflict_scope():
     for result in (a,b):
         assert len(result['comparison_sets'])==1
         assert all(o['native_summary_contract_valid']for o in result['adapter']['batches'][0]['options'])
+
+
+@pytest.mark.parametrize('index',[0,1])
+def test_missing_candidate_id_key_rejects_before_geometry_tracking(index):
+    args=list(fixture())
+    del args[0]['options'][index]['candidate_id']
+    before=deepcopy(args)
+    out=evaluate(args)
+    assert out['adapter']['errors']==['malformed_option_identity_fields']
+    assert out['adapter']['batches']==[] and out['adapter']['option_validation']==[]
+    assert out['results']==[] and out['comparison_sets']==[]
+    assert out['total_cost']is None and out['planning_allowed']is False
+    assert args==before
