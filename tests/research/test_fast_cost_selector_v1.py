@@ -348,3 +348,145 @@ def test_completed_pool_rejects_omitted_finished_evaluation_token():
     second=guard.finish_option(dict(safe=True,reason=None,min_pair_clearance_m=.3,relative_s_progress_m=.5))
     assert guard.completed_pool_view([first],source)['errors']==['incomplete_pool_token_coverage']
     assert guard.completed_pool_view([first,second],source)['pool_complete']is True
+
+@pytest.mark.parametrize('margin',[-1.,True,float('nan'),float('inf')])
+def test_switch_margin_rejects_invalid(margin):
+    with pytest.raises(ValueError):policy(switch_margin=margin)
+
+@pytest.mark.parametrize('incumbent,challenger',[(1,2),(4,5),(5,4)])
+@pytest.mark.parametrize('gain,expected',[ (.03125,'held'),(.0625,'held'),(.125,'switched')])
+def test_same_side_current_scores_and_strict_margin(incumbent,challenger,gain,expected):
+    pool,rows,source=data()
+    for option,row,cid,cost in zip(pool,rows,(incumbent,challenger),(1.,1.-gain)):
+        option['candidate_id']=row['candidate_id']=cid
+        row[FEATURES[2]]=cost
+    result=select_weighted_fast_cost_v1(pool,rows,policy((0.,0.,1.),switch_margin=.0625),pool[1],
+        source=source,pool_id='pool0',previous_executed_candidate_id=incumbent)
+    assert result['raw_cost_winner']['candidate_id']==challenger
+    assert result['pool_returned_option']['candidate_id']==(incumbent if expected=='held'else challenger)
+    assert result['hysteresis_held']is(expected=='held')
+    assert result['previous_candidate_current_cost']==1.
+
+@pytest.mark.parametrize('fault',['unsafe','missing','coverage','invalid','source','token','cross_side'])
+def test_hysteresis_never_rescues_unqualified_current_incumbent(fault):
+    pool,rows,source=data()
+    pool[1]['candidate_id']=rows[1]['candidate_id']=2
+    errors=()
+    if fault=='unsafe':pool[0]['safe']=False
+    elif fault=='missing':pool.pop(0);rows.pop(0)
+    elif fault=='coverage':rows[0]['evaluation_complete']=False
+    elif fault=='invalid':rows[0][FEATURES[0]]=None
+    elif fault=='source':source['geometry_revision']=None
+    elif fault=='token':errors=('stale_token',)
+    else:pool[1]['candidate_id']=rows[1]['candidate_id']=5
+    result=select_weighted_fast_cost_v1(pool,rows,policy(switch_margin=100.),pool[-1],source=source,
+        pool_id='p',contract_errors=errors,previous_executed_candidate_id=1)
+    assert not result['hysteresis_held']
+    if fault not in ('unsafe','missing','cross_side'):assert result['cost_fallback']
+
+
+def consecutive_fixture(side=-1):
+    selector,plan,ego,lead,counts=native_fixture('progress')
+    selector.cost_policy=policy((0.,0.,1.),switch_margin=.0625)
+    ids=(1,2)if side<0 else(5,4)
+    for path in plan['paths']:
+        if path['candidate_id']in ids:path.update(sampled_valid=True,footprint_sampled_valid=True,reason=None)
+    original=selector._rollout;progress={ids[0]:1.,ids[1]:.9}
+    def current(*a,**kw):
+        r=original(*a,**kw)
+        if a[0].cid in progress:r['relative_s_progress_m']=progress[a[0].cid]
+        return r
+    selector._rollout=current
+    def call(step,execute=True):
+        ego.update(control_step=step,sim_time_s=1.+step*.1)
+        lead.update(control_step=step,sim_time_s=ego['sim_time_s'])
+        plan.update(plan_id=step+1,source_control_step=step,source_sim_time_s=ego['sim_time_s'])
+        selector.option_summary.begin_source(ego,lead);selector.option_summary.attach_plan(plan)
+        out=selector(plan,ego,lead)
+        selector.option_summary.finish_source()
+        if execute:selector.record_cost_execution(out['cost_selection'])
+        return out
+    return selector,plan,progress,call,counts,ids
+
+
+@pytest.mark.parametrize('side',[-1,1])
+def test_real_selector_consecutive_current_costs_hold_then_switch(side):
+    selector,plan,progress,call,counts,ids=consecutive_fixture(side)
+    first=call(0);assert first['selected_candidate_id']==ids[0]
+    progress.update({ids[0]:.5,ids[1]:.53125}) # old score 1. must never be reused
+    before=counts['rollout'];second=call(1);pool=second['cost_selection']['pools'][0]
+    assert counts['rollout']-before==2
+    assert pool['raw_cost_winner']['candidate_id']==ids[1]
+    assert second['selected_candidate_id']==ids[0]and pool['hysteresis_executed']
+    assert pool['previous_candidate_current_cost']==-.5
+    progress[ids[1]]=.625
+    third=call(2);assert third['selected_candidate_id']==ids[1]
+    assert third['cost_selection']['pools'][0]['hysteresis_reason']=='improvement_exceeds_margin'
+
+
+@pytest.mark.parametrize('fault',['reset','mode','map','revision','step','no_execution','fallback','path_type'])
+def test_actual_execution_history_cannot_survive_invalid_context(fault):
+    selector,plan,progress,call,counts,ids=consecutive_fixture()
+    first=call(0,execute=fault!='no_execution')
+    if fault=='reset':selector.reset()
+    elif fault=='mode':selector.mode='follow'
+    elif fault=='map':selector.cost_source_context['map_id']='other'
+    elif fault=='revision':selector.cost_source_context['geometry_revision']='other'
+    elif fault=='fallback':
+        first['cost_selection']['cost_fallback']=True;selector.record_cost_execution(first['cost_selection'])
+    elif fault=='path_type':plan['paths'][0]['path_type']='other'
+    progress.update({ids[0]:.5,ids[1]:.53125})
+    out=call(3 if fault=='step'else 1)
+    assert not any(p['hysteresis_held'] for p in out['cost_selection']['pools'])
+
+
+def test_recommendation_does_not_fake_executed_hysteresis():
+    from f1tenth_benchmarks.research.overtaking.fast_cost_selector_v1 import finalize_selection_v1
+    pool,rows,source=data();pool[1]['candidate_id']=rows[1]['candidate_id']=2
+    trace=select_weighted_fast_cost_v1(pool,rows,policy(switch_margin=100.),pool[1],source=source,
+        pool_id='p',previous_executed_candidate_id=1)
+    assert trace['hysteresis_held']
+    result=finalize_selection_v1([trace],source,policy(),3,.7,'follow',pending_steps=1)
+    assert result['outer_guard_override']and not result['hysteresis_executed']
+    assert result['executed_candidate_id']==3
+
+@pytest.mark.parametrize('margin',[0.,.0625,2.])
+def test_switch_margin_default_and_owned_metadata(margin):
+    p=policy(switch_margin=margin)
+    assert p.switch_margin==margin and p.metadata()['switch_margin']==margin
+    assert policy().switch_margin==0.
+
+
+def test_pool_fault_clears_execution_history_and_does_not_rearm(monkeypatch):
+    from f1tenth_benchmarks.research.overtaking import fast_cost_selector_v1 as module
+    selector,plan,progress,call,counts,ids=consecutive_fixture()
+    call(0);original=module.evaluate_native_summary_fast_costs
+    def conflict(*args,**kwargs):
+        out=original(*args,**kwargs);out['adapter']['errors'].append('synthetic_geometry_conflict');return out
+    monkeypatch.setattr(module,'evaluate_native_summary_fast_costs',conflict)
+    progress.update({1:.5,2:.53125});out=call(1)
+    assert out['cost_selection']['cost_fallback']and selector._cost_previous_execution is None
+    monkeypatch.setattr(module,'evaluate_native_summary_fast_costs',original)
+    out=call(2);assert not out['cost_selection']['hysteresis_held']
+
+
+def test_current_geometry_regenerated_under_same_slot_not_reused():
+    selector,plan,progress,call,counts,ids=consecutive_fixture()
+    call(0)
+    # Change current analytic coefficients without changing side/slot ID. The
+    # ordinary guarded Adapter must assess this new Plan and PP in this source.
+    plan['paths'][0]['spline']['coefficients']=[.01]*4
+    progress.update({1:.5,2:.53125});before=counts['pursuit'];out=call(1)
+    assert counts['pursuit']-before==2
+    assert out['cost_selection']['hysteresis_held']
+    assert out['selected_path']['spline']['coefficients']==[.01]*4
+
+
+def test_hysteresis_execution_flag_requires_env_acknowledgement():
+    selector,plan,progress,call,counts,ids=consecutive_fixture()
+    call(0);progress.update({1:.5,2:.53125})
+    output=call(1,execute=False);trace=output['cost_selection']
+    assert trace['hysteresis_held']and not trace['hysteresis_executed']
+    assert selector._cost_previous_execution is None
+    selector.record_cost_execution(trace)
+    assert trace['hysteresis_executed']and selector._cost_previous_execution['candidate_id']==1

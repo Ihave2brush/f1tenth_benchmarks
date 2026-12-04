@@ -184,6 +184,8 @@ class TwoCarOvertakingEnv:
 
     def reset(self):
         self.last_cost_selection = None
+        if getattr(self, 'cost_policy', None) is not None:
+            self.selector.record_cost_execution(None)
         if self.option_summary is not None:
             self.option_summary.invalidate('env_reset')
         options = TrackingOptions(max_speed_mps=self.vehicle.max_speed)
@@ -276,6 +278,12 @@ class TwoCarOvertakingEnv:
                 self.generator.target_policy = policy
         return make_plan(self.geometry, ego, self.config, self.control_step, generator=self.generator)
 
+    def _finalize_cost_step(self, selection, started, selection_ready_s, *, control_valid=True):
+        """Identical seconds-based boundaries for candidate and raceline steps."""
+        selection['timing'].update(source_to_selection_ready_s=selection_ready_s,
+                                  full_step_s=perf_counter()-started)
+        self.selector.record_cost_execution(selection if control_valid else None)
+
     def step(self):
         if self.frame is None or self.frame['terminal_reason'] is not None:
             raise RuntimeError('reset a nonterminal session before stepping')
@@ -294,6 +302,7 @@ class TwoCarOvertakingEnv:
                 pp, speed, race_options, decision = self.selector.try_raceline(self.raceline, ego, lead)
                 if pp is not None:
                     plan = self._make_plan(ego, lead) if self.raceline_candidates else None
+                    selection_ready_s = perf_counter()-started
                     if self.option_summary is not None:
                         self.option_summary.attach_plan(plan)
                         self.option_summary.finish_source()
@@ -306,7 +315,9 @@ class TwoCarOvertakingEnv:
                             source_sim_time_s=ego['sim_time_s'],source_pose=list(ego['pose']),
                             plan_id=plan.get('plan_id') if plan else None)
                         self.last_cost_selection=finalize_selection_v1([],source,self.cost_policy,None,speed,'raceline',
-                            result_ready_s=perf_counter()-started)
+                            result_ready_s=selection_ready_s)
+                        self._finalize_cost_step(self.last_cost_selection, started, selection_ready_s,
+                            control_valid=not diagnostic.get('fallback_used', False))
                     return dict(plan=plan, selected_candidate_id=None, selection_reason='raceline',
                                 costs=dict(options=race_options), actions=actions, ego_control=diagnostic,
                                 steering_updates=updates, decision=decision, raceline_xy=pp.path.tolist(),
@@ -360,5 +371,7 @@ class TwoCarOvertakingEnv:
             transition['decision'] = choice['decision']
         if self.cost_policy is not None:
             self.last_cost_selection = choice['cost_selection']
-            self.last_cost_selection['timing']['full_step_s'] = perf_counter()-started
+            self._finalize_cost_step(self.last_cost_selection, started,
+                self.last_cost_selection['timing']['source_to_selection_ready_s'],
+                control_valid=not diagnostic.get('fallback_used', False))
         return transition, frame

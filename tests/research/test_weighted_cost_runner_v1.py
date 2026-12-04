@@ -190,3 +190,70 @@ if _os.environ.get('WEIGHTED_RUN_NATIVE')=='1':
             else:assert env.last_cost_selection is None
         assert pools[0]==pools[1]==pools[2]  # same native rollout options/order, no new evaluations
         assert plan==before
+
+@pytest.mark.parametrize('enabled',[False,True])
+def test_successful_raceline_has_common_step_timing_and_unchanged_action(enabled,monkeypatch):
+    import numpy as np
+    from f1tenth_benchmarks.research.overtaking import two_car_env as module
+    clock=[10.];monkeypatch.setattr(module,'perf_counter',lambda:clock[0])
+    env=object.__new__(module.TwoCarOvertakingEnv)
+    ego=dict(control_step=0,sim_time_s=0.,pose=[0.,0.,0.]);lead=dict(delta_s_local_m=5.)
+    env.frame=dict(terminal_reason=None,ego_state=ego,lead_state=lead)
+    env.option_summary=None;env.cost_policy=policy()if enabled else None;env.control_step=0
+    env.raceline=NS(encounter_m=2.);env.encounter_active=False;env.raceline_candidates=False
+    executed=[];pp=NS(path=np.array([[0.,0.],[1.,0.]]))
+    def race(*args):clock[0]+=.2;return pp,1.,[],dict(mode='raceline')
+    env.selector=NS(try_raceline=race,cost_source_context={},record_cost_execution=executed.append)
+    def physics(*args):clock[0]+=.3;return {},[[0.,1.]],{},[]
+    env._step_with_steering_updates=physics;env._observe=lambda obs:{'done':True}
+    transition,frame=env.step()
+    assert transition['actions']==[[0.,1.]]and frame=={'done':True}
+    if enabled:
+        timing=env.last_cost_selection['timing']
+        assert timing['source_to_selection_ready_s']==pytest.approx(.2)
+        assert timing['full_step_s']==pytest.approx(.5)
+        assert timing['full_step_s']>=timing['source_to_selection_ready_s']>=0.
+        assert len(executed)==1
+    else:assert env.last_cost_selection is None and not executed
+
+
+def test_switch_margin_cli_and_csv(monkeypatch,capsys):
+    captured={};monkeypatch.setattr(runner,'run',lambda **kw:captured.update(kw)or{})
+    args=['runner','--output','unused','--phase','2','--cost-selector','weighted-fast']
+    for name,value in [('weight-length','.1'),('weight-risk','.05'),('weight-progress','.85'),
+                       ('scale-length-m','3'),('scale-risk-m','.2'),('scale-progress-m','1'),
+                       ('clearance-ref-m','.2'),('switch-margin','.0625')]:args+=['--cost-'+name,value]
+    monkeypatch.setattr(sys,'argv',args);runner.main();capsys.readouterr()
+    assert captured['cost_switch_margin']==.0625
+    with pytest.raises(ValueError):runner._weighted_policy('native',2,(None,)*3,(None,)*3,None,.1)
+    pool,rows,source=data();p=policy(switch_margin=.0625)
+    result=select_weighted_fast_cost_v1(pool,rows,p,pool[1],source=source,pool_id='p')
+    result.update(native_options=pool,feature_rows=rows)
+    finalized=finalize_selection_v1([result],source,p,5,1.2,'pass')
+    json.dumps(finalized,allow_nan=False)
+    output=list(csv.DictReader(runner._weighted_csv([finalized]).splitlines()))
+    assert all(float(row['switch_margin'])==.0625 for row in output)
+    assert all('hysteresis_reason'in row and'raw_cost_winner'in row for row in output)
+
+
+def test_controller_fallback_does_not_arm_execution_history():
+    from f1tenth_benchmarks.research.overtaking.two_car_env import TwoCarOvertakingEnv
+    called=[];env=object.__new__(TwoCarOvertakingEnv)
+    env.selector=NS(record_cost_execution=called.append)
+    selection={'timing':{}}
+    from time import perf_counter
+    env._finalize_cost_step(selection,perf_counter(),0.,control_valid=False)
+    assert called==[None]
+
+
+def test_reset_abort_also_clears_executed_history(monkeypatch):
+    from f1tenth_benchmarks.research.overtaking import two_car_env as module
+    from test_fast_cost_selector_v1 import consecutive_fixture
+    selector,plan,progress,call,counts,ids=consecutive_fixture();call(0)
+    assert selector._cost_previous_execution is not None
+    def fail(*a,**k):raise RuntimeError('synthetic reset abort')
+    monkeypatch.setattr(module,'CoreLapTracker',fail)
+    env=NS(cost_policy=selector.cost_policy,selector=selector,option_summary=None,
+        vehicle=NS(max_speed=1.2),start_s=[0.,1.],geometry=None,track=NS(control_path=None))
+    with pytest.raises(RuntimeError,match='synthetic reset abort'):module.TwoCarOvertakingEnv.reset(env)
+    assert selector._cost_previous_execution is None

@@ -68,10 +68,10 @@ def _preview(env, frames, output):
 
 
 
-def _weighted_policy(mode, phase, weights, scales, clearance):
+def _weighted_policy(mode, phase, weights, scales, clearance, switch_margin=None):
     values=tuple(weights)+tuple(scales)+(clearance,)
     if mode=='native':
-        if any(value is not None for value in values):
+        if any(value is not None for value in values+(switch_margin,)):
             raise ValueError('cost settings require --cost-selector weighted-fast')
         return None
     if mode!='weighted-fast' or phase!=2:
@@ -79,7 +79,8 @@ def _weighted_policy(mode, phase, weights, scales, clearance):
     if any(value is None for value in values):
         raise ValueError('weighted-fast requires explicit weights, scales and clearance reference')
     from .overtaking.fast_cost_selector_v1 import WeightedFastCostPolicyV1
-    return WeightedFastCostPolicyV1(tuple(weights),tuple(scales),clearance)
+    return WeightedFastCostPolicyV1(tuple(weights),tuple(scales),clearance,
+        switch_margin=0. if switch_margin is None else switch_margin)
 
 
 def _cost_stats(values):
@@ -101,6 +102,8 @@ def _weighted_csv(sources):
         'executed_candidate_id','executed_target_speed','executed_mode','outer_guard_override','outer_guard_reason',
         'cost_fallback','cost_fallback_reason','cost_selection_invoked','row_kind','missing_feature_mask',
         'cost_total_s','result_ready_s','experimental_policy','real_vehicle_authorized']
+    from .overtaking.fast_cost_selector_v1 import HYSTERESIS_FIELDS
+    fields += list(HYSTERESIS_FIELDS)
     stream=io.StringIO();writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader()
     keys=('fast_length_m','fast_min_clearance_shortfall_m','fast_native_progress_cost_m')
     for source in sources:
@@ -112,6 +115,9 @@ def _weighted_csv(sources):
         for i,name in enumerate(('length','risk','progress')):
             common['weight_'+name]=metadata.get('weights',[None]*3)[i]
             common['scale_'+name+'_m']=metadata.get('scales_m',[None]*3)[i]
+        common.update({k:source.get(k) for k in HYSTERESIS_FIELDS})
+        for k in ('raw_cost_winner','final_cost_recommendation'):
+            common[k]=(source.get(k) or {}).get('candidate_id')
         common['clearance_ref_m']=metadata.get('clearance_ref_m')
         common['result_ready_s']=source.get('timing',{}).get('source_to_selection_ready_s')
         if not source.get('pools'):
@@ -126,6 +132,9 @@ def _weighted_csv(sources):
                     cost_fallback=pool['cost_fallback'],cost_fallback_reason=pool['cost_fallback_reason'],
                     outer_guard_override=pool['outer_guard_override'],outer_guard_reason=pool['outer_guard_reason'],
                     cost_total_s=pool.get('timing',{}).get('cost_total_s'))
+                row.update({k:pool.get(k) for k in HYSTERESIS_FIELDS})
+                for k in ('raw_cost_winner','final_cost_recommendation'):
+                    row[k]=(pool.get(k) or {}).get('candidate_id')
                 f=features.get(option.get('evaluation_id'),{});rank=ranked.get(option.get('evaluation_id'),{})
                 row.update({k:f.get(k)for k in ('prediction_group_id','requested_time_grid_id','requested_horizon_s',
                     'checked_horizon_s','checked_start_s','evaluation_complete','reference_only')+keys})
@@ -171,10 +180,10 @@ def run(output, map_name='my_map', domain_dir=None, seconds=12., gap=2., ego_spe
         rolling_start=False, laps=None, curve_speed_control=False, measured_bend_caps=False,
         raceline_path=None, raceline_speed=None, skip_raceline_candidates=False,
         cost_selector='native', cost_weight_length=None, cost_weight_risk=None, cost_weight_progress=None,
-        cost_scale_length_m=None, cost_scale_risk_m=None, cost_scale_progress_m=None, cost_clearance_ref_m=None):
+        cost_scale_length_m=None, cost_scale_risk_m=None, cost_scale_progress_m=None, cost_clearance_ref_m=None, cost_switch_margin=None):
     cost_policy=_weighted_policy(cost_selector,phase,
         (cost_weight_length,cost_weight_risk,cost_weight_progress),
-        (cost_scale_length_m,cost_scale_risk_m,cost_scale_progress_m),cost_clearance_ref_m)
+        (cost_scale_length_m,cost_scale_risk_m,cost_scale_progress_m),cost_clearance_ref_m,cost_switch_margin)
     if map_name not in ('my_map', 'esp', 'new') or preferred_candidate not in range(1, 6):
         raise ValueError('invalid map or preferred candidate')
     if not math.isfinite(seconds) or seconds <= 0 or not math.isfinite(wall_clearance) or wall_clearance < 0:
@@ -336,12 +345,13 @@ def main():
         parser.add_argument('--cost-weight-'+name,type=float)
         parser.add_argument('--cost-scale-'+name+'-m',type=float)
     parser.add_argument('--cost-clearance-ref-m',type=float)
+    parser.add_argument('--cost-switch-margin',type=float)
     args = vars(parser.parse_args())
     try:
         _weighted_policy(args['cost_selector'],args['phase'],
             tuple(args['cost_weight_'+name]for name in ('length','risk','progress')),
             tuple(args['cost_scale_'+name+'_m']for name in ('length','risk','progress')),
-            args['cost_clearance_ref_m'])
+            args['cost_clearance_ref_m'],args['cost_switch_margin'])
     except (ValueError,TypeError) as error:
         parser.error(str(error))
     args['map_name'] = args.pop('map')

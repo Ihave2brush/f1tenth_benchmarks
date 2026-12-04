@@ -8,6 +8,9 @@ from .fast_cost_summary_adapter_v1 import evaluate_native_summary_fast_costs
 
 FEATURES = ('fast_length_m', 'fast_min_clearance_shortfall_m', 'fast_native_progress_cost_m')
 UNITS = ('m', 'm', 'm')
+HYSTERESIS_FIELDS = ('switch_margin', 'hysteresis_applicable', 'hysteresis_held', 'hysteresis_executed',
+    'previous_executed_candidate_id', 'raw_cost_winner', 'previous_candidate_current_cost',
+    'new_candidate_current_cost', 'switch_improvement', 'hysteresis_reason', 'final_cost_recommendation')
 
 
 def _number(value):
@@ -20,6 +23,7 @@ class WeightedFastCostPolicyV1:
     scales_m: tuple
     clearance_ref_m: float
     tie_tolerance: float = 1e-9
+    switch_margin: float = 0.
 
     def __post_init__(self):
         # Freeze caller-owned sequences as well as the dataclass itself.
@@ -30,6 +34,7 @@ class WeightedFastCostPolicyV1:
         object.__setattr__(self, 'scales_m', tuple(float(s) for s in self.scales_m))
         object.__setattr__(self, 'clearance_ref_m', float(self.clearance_ref_m))
         object.__setattr__(self, 'tie_tolerance', float(self.tie_tolerance))
+        object.__setattr__(self, 'switch_margin', float(self.switch_margin))
 
     def validate(self):
         if (len(self.weights) != 3 or any(not _number(w) or not 0 <= w <= 1 for w in self.weights)
@@ -42,9 +47,13 @@ class WeightedFastCostPolicyV1:
         if not _number(self.tie_tolerance) or self.tie_tolerance < 0:
             raise ValueError('finite nonnegative tie tolerance required')
 
+        if not _number(self.switch_margin) or self.switch_margin < 0:
+            raise ValueError('finite nonnegative switch margin required')
+
     def metadata(self):
         return dict(version=1, weights=list(self.weights), scales_m=list(self.scales_m),
                     clearance_ref_m=self.clearance_ref_m, tie_tolerance=self.tie_tolerance,
+                    switch_margin=self.switch_margin,
                     normalization='fixed_reference_scales', experimental=True)
 
 
@@ -71,7 +80,12 @@ def _base(pool, native_choice, source, pool_id, policy):
         cost_selection_invoked=True, native_pool_choice=_identity(native),
         cost_pool_recommendation=None, pool_returned_option=_identity(native),
         cost_fallback=False, cost_fallback_reason=None, ranking=[], components=[], total_cost=None,
-        outer_guard_override=False, outer_guard_reason=None)
+        outer_guard_override=False, outer_guard_reason=None,
+        switch_margin=metadata.get('switch_margin') if metadata else None,
+        hysteresis_applicable=False, hysteresis_held=False, hysteresis_executed=False,
+        previous_executed_candidate_id=None, raw_cost_winner=None,
+        previous_candidate_current_cost=None, new_candidate_current_cost=None,
+        switch_improvement=None, hysteresis_reason='no_qualified_incumbent', final_cost_recommendation=None)
 
 
 def native_fallback_result(pool, native_choice, source, pool_id, reason, policy=None):
@@ -81,13 +95,14 @@ def native_fallback_result(pool, native_choice, source, pool_id, reason, policy=
 
 
 def select_weighted_fast_cost_v1(pool, feature_rows, policy, native_pool_choice, *, source, pool_id,
-                                 contract_errors=()):
+                                 contract_errors=(), previous_executed_candidate_id=None):
     """Rank only one completed native side pool; a bad safe row invalidates the pool.
 
     Features retain their original inspection flags. This result has a separate
     simulator-selection schema and never grants real-vehicle authorization.
     """
     result = _base(pool, native_pool_choice, source, pool_id, policy)
+    result['previous_executed_candidate_id'] = previous_executed_candidate_id
     safe = [o for o in pool if o.get('safe') is True]
     def fail(reason):
         result.update(cost_fallback=True, cost_fallback_reason=reason,
@@ -181,6 +196,25 @@ def select_weighted_fast_cost_v1(pool, feature_rows, policy, native_pool_choice,
     for rank, row in enumerate(ranked, 1):
         row.pop('_order')
         row.update(rank=rank, within_minimum_tolerance=row['total_cost'] - minimum <= policy.tie_tolerance)
+    result['raw_cost_winner'] = _identity(chosen)
+    result['previous_executed_candidate_id'] = previous_executed_candidate_id
+    result['new_candidate_current_cost'] = chosen['total_cost']
+    previous = next((row for row in scored if row['candidate_id'] == previous_executed_candidate_id), None)
+    side_ids = {row['candidate_id'] for row in scored}
+    # Only an already narrowed same-side pool can retain an incumbent. Every
+    # row here has passed the current native gate, token, geometry and coverage checks.
+    if previous is not None and (side_ids <= {1,2} or side_ids <= {4,5}):
+        improvement = previous['total_cost'] - chosen['total_cost']
+        result.update(hysteresis_applicable=True, previous_candidate_current_cost=previous['total_cost'],
+                      switch_improvement=improvement)
+        if chosen['candidate_id'] == previous['candidate_id']:
+            result['hysteresis_reason'] = 'incumbent_is_raw_winner'
+        elif chosen['total_cost'] < previous['total_cost'] - policy.switch_margin:
+            result['hysteresis_reason'] = 'improvement_exceeds_margin'
+        else:
+            chosen = previous
+            result.update(hysteresis_held=True, hysteresis_reason='improvement_not_above_margin')
+    result['final_cost_recommendation'] = _identity(chosen)
     result.update(status='weighted_selection', ranking=ranked, components=ranked,
                   cost_pool_recommendation=_identity(chosen), pool_returned_option=_identity(chosen),
                   total_cost=chosen['total_cost'])
@@ -188,7 +222,7 @@ def select_weighted_fast_cost_v1(pool, feature_rows, policy, native_pool_choice,
 
 
 def evaluate_completed_pool_v1(guard, tokens, expected_source, plan, all_native_options, pool,
-                               policy, domain, pool_id, native_choice):
+                               policy, domain, pool_id, native_choice, *, previous_executed_candidate_id=None):
     """Guarded in-decision bridge reusing the published whole-source Adapter."""
     started = perf_counter()
     view_started = started
@@ -209,7 +243,8 @@ def evaluate_completed_pool_v1(guard, tokens, expected_source, plan, all_native_
     rank_started = perf_counter()
     result = select_weighted_fast_cost_v1(pool, features, policy, native_choice,
         source=(view['guarded_snapshot']['source'] if not view['errors'] else expected_source),
-        pool_id=pool_id, contract_errors=errors)
+        pool_id=pool_id, contract_errors=errors,
+        previous_executed_candidate_id=previous_executed_candidate_id)
     ranking_s = perf_counter() - rank_started
     result['feature_rows'] = features
     result['native_options'] = [dict(option) for option in pool]
@@ -227,6 +262,8 @@ def finalize_selection_v1(pools, source, policy, candidate_id, speed, mode, *, p
         override = returned is not None and (returned['candidate_id'] != candidate_id
                     or returned['target_speed_mps'] != speed)
         pool['outer_guard_override'] = override
+        pool['executed_candidate_id'] = candidate_id
+        pool['hysteresis_executed'] = False  # Env acknowledges physical execution later
         pool['outer_guard_reason'] = ('pending_side_confirmation' if 0 < pending_steps < 3
                                       else 'state_machine:' + mode) if override else None
     reasons = [p['cost_fallback_reason'] for p in pools if p['cost_fallback']]
@@ -246,4 +283,5 @@ def finalize_selection_v1(pools, source, policy, candidate_id, speed, mode, *, p
         outer_guard_reason=next((p['outer_guard_reason'] for p in reversed(pools) if p['outer_guard_override']), None),
         cost_fallback=bool(reasons), cost_fallback_reason=';'.join(reasons) if reasons else None,
         not_invoked_reason=None if pools else 'no_side_pool', total_cost=None,
+        **{k:recent.get(k) if recent else None for k in HYSTERESIS_FIELDS},
         timing=dict(result_ready_s=result_ready_s, native_rollout_s=native_rollout_s))

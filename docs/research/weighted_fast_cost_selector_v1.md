@@ -124,3 +124,43 @@ initialization and native generator wall-clock budget can dominate end-to-end ti
 explicitly allow **experimental simulated side-pool selection** and keep
 `real_vehicle_authorized=false`. There is no production/ROS 2/Jetson/real-car or
 10 Hz validation, no additional Hysteresis cost and no change to cost formulas.
+
+
+## Same-side hysteresis (local review fix)
+
+`WeightedFastCostPolicyV1.switch_margin` defaults to `0.0` and is a finite,
+nonnegative dimensionless normalized-score margin (bool is invalid), independent
+of `tie_tolerance`. Runner: `--cost-switch-margin 0.02`; native mode rejects cost
+settings. The default adds no positive switching budget, but exact ties retain
+the incumbent: a switch requires the strict inequality
+`J_new < J_previous_current_step - switch_margin`. Raw epsilon-argmin ranking
+and the three original Fast Cost formulas are unchanged.
+
+Only a successful physical Env step can arm history via
+`record_cost_execution`. A recommendation or pending-side result cannot do so.
+The next call consumes that history; it must be in pass mode, have a consecutive
+source step and increasing simulation time in the same run/map/geometry/frame.
+Reset, leaving pass, fallback, source conflicts, missing/unsafe/incomplete
+incumbents and control fallback prevent retention. The current same-side pool
+still passes native checks, Guard tokens, whole-source Adapter geometry/PP
+checks, group/grid/coverage checks and fresh scoring before hysteresis.
+
+IDs C1/C2 and C4/C5 name regenerated side/slot semantics, not immutable curves.
+Only that slot preference crosses steps; no old Plan, PP, geometry, group,
+speed or score is reused. The actual current Plan and current speed evaluation
+are used. Different speeds can yield different current costs. Standalone Selector
+callers must explicitly acknowledge a completed execution; merely calling the
+Selector does not create execution history. No extra PP, rollout or collision
+check is added.
+
+JSON distinguishes `raw_cost_winner`, `final_cost_recommendation`,
+`pool_returned_option`, and `executed_candidate_id`. `hysteresis_held` describes
+a pool recommendation; only `hysteresis_executed` confirms that it survived the
+outer state machine. CSV includes the same fields (identity objects flattened
+to candidate IDs), current incumbent/challenger costs, improvement, margin and
+reason; absent values remain null/blank. Whole-source `total_cost` remains null.
+
+Candidate and successful raceline steps share final timing: seconds from Env
+step entry to selection-ready before source finalization/physics, and to
+post-physics observation (`full_step_s`). These are not cost-only measurements.
+No per-step serialization or IO is introduced.

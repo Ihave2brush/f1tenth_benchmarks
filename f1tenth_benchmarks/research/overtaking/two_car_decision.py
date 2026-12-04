@@ -74,6 +74,7 @@ class OvertakingSelector:
         self.reset()
 
     def reset(self):
+        self._cost_previous_execution = None
         self.held_steering = 0.
         self.side = None
         self.mode = 'cruise'
@@ -81,6 +82,53 @@ class OvertakingSelector:
         self.completed_passes = 0
         self.pending_side = None
         self.pending_steps = 0
+
+    def record_cost_execution(self, selection):
+        """Called only after Env successfully completes the native physical step.
+
+        IDs retain a side/slot preference, never an old path or old score.
+        All current geometry/PP identities must pass the ordinary Adapter again.
+        """
+        self._cost_previous_execution = None
+        if (self.cost_policy is None or not selection or selection.get('executed_mode') != 'pass'
+                or selection.get('cost_fallback')):
+            return
+        for pool in selection.get('pools', []):
+            pool['hysteresis_executed'] = bool(pool.get('hysteresis_held') and not pool.get('outer_guard_override'))
+        selection['hysteresis_executed'] = any(p['hysteresis_executed'] for p in selection.get('pools', []))
+        cid = selection.get('executed_candidate_id')
+        if cid not in (1,2,4,5) or selection.get('cost_fallback'):
+            return
+        for pool in selection.get('pools', []):
+            returned = pool.get('pool_returned_option') or {}
+            if (not pool.get('outer_guard_override') and not pool.get('cost_fallback')
+                    and returned.get('candidate_id') == cid
+                    and returned.get('target_speed_mps') == selection.get('executed_target_speed')
+                    and any(row.get('evaluation_complete') is True and row.get('candidate_id') == cid
+                            for row in pool.get('ranking', []))):
+                self._cost_previous_execution = dict(candidate_id=cid, source=dict(selection['source']))
+                break
+
+    def _cost_incumbent(self, source, paths):
+        previous = self._cost_previous_execution
+        # Consume history: a new recommendation alone cannot arm the next step.
+        self._cost_previous_execution = None
+        if previous is None or self.mode != 'pass' or self.side is None:
+            return None
+        old = previous['source']; cid = previous['candidate_id']
+        if any(source.get(k) is None or source.get(k) != old.get(k)
+               for k in ('run_id','map_id','geometry_id','geometry_revision','frame_id')):
+            return None
+        if (type(source.get('source_control_step')) is not int
+                or source['source_control_step'] != old.get('source_control_step', -2) + 1
+                or not isinstance(source.get('source_sim_time_s'), (int,float))
+                or not source['source_sim_time_s'] > old.get('source_sim_time_s', float('inf'))):
+            return None
+        path = paths.get(cid, {})
+        if (cid not in ((1,2) if self.side < 0 else (4,5))
+                or path.get('path_type') != 'state_matched_trajectory'):
+            return None
+        return cid
 
     def try_raceline(self, raceline, ego, lead):
         """Approve the optimized reference with the usual time-aligned body checks."""
@@ -219,6 +267,7 @@ class OvertakingSelector:
                     plan_id=plan_event.get('plan_id'))
             except (TypeError, ValueError):
                 source = dict(source_control_step=ego.get('control_step'),plan_id=plan_event.get('plan_id'))
+            incumbent = self._cost_incumbent(source, paths)
             cost_pools = []
             cost_tokens = {}
             native_rollout_s = 0.
@@ -261,6 +310,7 @@ class OvertakingSelector:
             return result
 
         def best_side(ids, speed, require_lane_room=False):
+            nonlocal incumbent
             first_option = len(options) if cost_enabled else 0
             if cost_enabled:
                 namespace = group.get('prediction_group_id') if isinstance(group,dict) else None
@@ -288,7 +338,8 @@ class OvertakingSelector:
             try:
                 trace = self._weighted.evaluate_completed_pool_v1(summary, tokens, source, plan_event,
                     list(native_option_prefix) + options, enriched, self.cost_policy,
-                    self.cost_domain, pool_id, native_identity)
+                    self.cost_domain, pool_id, native_identity,
+                    previous_executed_candidate_id=incumbent if not require_lane_room else None)
                 returned = trace['pool_returned_option']
                 chosen = (native_choice if trace['cost_fallback'] else
                     next((option for option, record in zip(native_pool, enriched)
@@ -306,6 +357,8 @@ class OvertakingSelector:
                          candidate_order=list(ids))
             summary.end_pool()
             cost_pools.append(trace)
+            if trace['cost_fallback']:
+                incumbent = None
             return chosen
 
         def safe_follow(speed, ceiling):
