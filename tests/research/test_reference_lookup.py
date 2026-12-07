@@ -152,3 +152,122 @@ def test_two_car_env_reuses_selector_pp_during_control(monkeypatch):
     assert cid is not None
     # Selected candidate PP should only be built once inside Selector, not rebuilt in control.
     assert calls.count(cid) == 1
+
+
+def test_numba_ray_boundary_matches_python_reference():
+    from f1tenth_benchmarks.research.core.geometry.extraction import (
+        _ray_boundary_python, ray_boundary, ray_boundary_batch,
+    )
+    geometry = load_geometry('maps/frenet/new/geometry', 'maps/new.yaml', inspect=True)
+    sites = np.linspace(0., geometry.curve.L, 120, endpoint=False)
+    xy, tangent, _, _ = geometry.curve.sample(sites)
+    normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+    dists_l, bad_l = ray_boundary_batch(geometry.raster, xy, normal, geometry.corridor)
+    dists_r, bad_r = ray_boundary_batch(geometry.raster, xy, -normal, geometry.corridor)
+    assert bad_l is None and bad_r is None
+    for i in range(len(sites)):
+        p_n, d_n, k_n, e_n = ray_boundary(geometry.raster, xy[i], normal[i], geometry.corridor)
+        p_p, d_p, k_p, e_p = _ray_boundary_python(geometry.raster, xy[i], normal[i], geometry.corridor)
+        assert e_n == e_p is None and k_n == k_p
+        assert abs(d_n - d_p) < 1e-13 and abs(dists_l[i] - d_p) < 1e-13
+        assert np.allclose(p_n, p_p, atol=1e-13)
+        _, d_rp, _, e_rp = _ray_boundary_python(geometry.raster, xy[i], -normal[i], geometry.corridor)
+        assert e_rp is None and abs(dists_r[i] - d_rp) < 1e-13
+    # Non-free start and outside-map corner cases must match error reason strings.
+    assert ray_boundary(geometry.raster, [-999., -999.], [1., 0.])[3] == 'center_not_free'
+    with pytest.raises(ValueError):
+        ray_boundary(geometry.raster, xy[0], [0., 0.])
+
+
+def test_numba_rollout_and_nearest_match_python_fallback():
+    from f1tenth_benchmarks.classic_racing.GlobalPurePursuit import nearest_point_on_trajectory_py2
+    from f1tenth_benchmarks.research.overtaking import two_car_decision as tcd
+    from f1tenth_benchmarks.research.overtaking.fast_rollout import nearest_on_path_numba
+    from f1tenth_benchmarks.research.overtaking.track_data import TrackData
+    from f1tenth_benchmarks.research.overtaking.two_car_env import TwoCarOvertakingEnv
+
+    track = TrackData('maps/frenet/new/geometry', 'maps/new.yaml')
+    domain = MillimetreDomain.build(track.geometry, step=0.005, margin=0.185)
+    env_numba = TwoCarOvertakingEnv(track, domain, 0.85, 0.5, 1.3, 0., 0.04, 0.05, 0.05,
+                                    phase=2, path_lookahead_m=1.6)
+    env_numba.reset()
+    n_sel, n_poses = [], []
+    for _ in range(15):
+        tr, fr = env_numba.step()
+        n_sel.append(tr['selected_candidate_id'])
+        n_poses.append(fr['ego_state']['pose'])
+
+    orig_kernel = tcd.rollout_kernel_numba
+    tcd.rollout_kernel_numba = None
+    try:
+        env_py = TwoCarOvertakingEnv(track, domain, 0.85, 0.5, 1.3, 0., 0.04, 0.05, 0.05,
+                                     phase=2, path_lookahead_m=1.6)
+        env_py.reset()
+        p_sel, p_poses = [], []
+        for _ in range(15):
+            tr, fr = env_py.step()
+            p_sel.append(tr['selected_candidate_id'])
+            p_poses.append(fr['ego_state']['pose'])
+    finally:
+        tcd.rollout_kernel_numba = orig_kernel
+
+    assert n_sel == p_sel
+    assert max(np.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(n_poses, p_poses)) < 1e-11
+    if nearest_on_path_numba is not None:
+        pts = np.ascontiguousarray(domain.arrays['xy'][:80], dtype=np.float64)
+        diffs = np.ascontiguousarray(np.diff(pts, axis=0), dtype=np.float64)
+        l2s = np.ascontiguousarray(np.sum(diffs**2, axis=1), dtype=np.float64)
+        q = pts[23] + np.array([0.07, -0.04])
+        bx, by, d_n, t_n, i_n = nearest_on_path_numba(float(q[0]), float(q[1]), pts, diffs, l2s)
+        p_p, d_p, t_p, i_p = nearest_point_on_trajectory_py2(q, pts, l2s, diffs)
+        assert i_n == i_p and abs(d_n - d_p) < 1e-14 and abs(t_n - t_p) < 1e-14
+        assert np.allclose([bx, by], p_p, atol=1e-14)
+
+
+def test_mm_bspline_numba_ppoly_and_slsqp_parity():
+    from scipy.interpolate import BSpline, PPoly
+    from f1tenth_benchmarks.research.overtaking.constrained_adaptive_paths import evaluate_path_smoothness
+    from f1tenth_benchmarks.research.overtaking.mm_bspline_repair import (
+        _eval_ppoly_012_numba, _eval_ppoly_val_numba,
+        _slsqp_constraints_numba, _slsqp_curv_jac_numba,
+    )
+    from f1tenth_benchmarks.research.overtaking.robust_adaptive_paths import _basis, curvature_jacobian
+
+    if _eval_ppoly_012_numba is None:
+        pytest.skip('Numba unavailable')
+    basis = _basis(1.6, 8)
+    rng = np.random.default_rng(7)
+    coef = rng.uniform(-0.25, 0.25, size=8)
+    spline = BSpline(basis.t, coef, basis.k)
+    pp = PPoly.from_spline(spline)
+    nz = np.diff(pp.x) > 0.0
+    pp_c = np.ascontiguousarray(pp.c[:, nz], dtype=np.float64)
+    pp_x = np.ascontiguousarray(np.r_[pp.x[:-1][nz], pp.x[-1]], dtype=np.float64)
+    pts = np.linspace(0., 1.6, 501)
+    d_n, p_n, q_n = _eval_ppoly_012_numba(pp_c, pp_x, pts)
+    v_n = _eval_ppoly_val_numba(pp_c, pp_x, pts)
+    assert np.max(np.abs(d_n - spline(pts, nu=0))) < 1e-13
+    assert np.max(np.abs(v_n - spline(pts, nu=0))) < 1e-13
+    assert np.max(np.abs(p_n - spline(pts, nu=1))) < 1e-13
+    assert np.max(np.abs(q_n - spline(pts, nu=2))) < 1e-12
+
+    sites = np.linspace(0., 1.6, 33)
+    B, D1, D2 = [np.ascontiguousarray(basis(sites, nu=i), dtype=np.float64) for i in range(3)]
+    k = rng.uniform(-0.6, 0.6, size=len(sites))
+    kp = rng.uniform(-0.4, 0.4, size=len(sites))
+    lo = rng.uniform(-0.4, -0.1, size=len(sites))
+    hi = rng.uniform(0.1, 0.4, size=len(sites))
+    out_n = _slsqp_constraints_numba(B, D1, D2, coef, k, kp, lo, hi, 1.0, 1.7, np.empty(7 * len(sites)))
+    d, p, q = B @ coef, D1 @ coef, D2 @ coef
+    J, curv = evaluate_path_smoothness(d, p, q, k, kp)
+    out_p = np.r_[d - lo, hi - d, 1.0 - p, 1.0 + p, J - 0.2, 1.7 - curv, 1.7 + curv]
+    assert np.max(np.abs(out_n - out_p)) < 1e-13
+
+    n = len(sites)
+    jac_buf = np.empty((7 * n, 8))
+    jac_buf[0:n] = B; jac_buf[n:2*n] = -B; jac_buf[2*n:3*n] = -D1
+    jac_buf[3*n:4*n] = D1; jac_buf[4*n:5*n] = -k[:, None] * B
+    jac_n = _slsqp_curv_jac_numba(B, D1, D2, coef, k, kp, jac_buf)
+    cj_p = curvature_jacobian(B, D1, D2, coef, k, kp)
+    jac_p = np.vstack([B, -B, -D1, D1, -k[:, None] * B, -cj_p, cj_p])
+    assert np.max(np.abs(jac_n - jac_p)) < 1e-13

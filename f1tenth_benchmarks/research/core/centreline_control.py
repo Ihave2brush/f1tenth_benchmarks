@@ -20,9 +20,9 @@ class CentrelinePurePursuit:
             raise ValueError('invalid Pure Pursuit settings')
         if np.linalg.norm(points[-1]-points[0]) < 1e-9:
             points = points[:-1]
-        self.path = np.vstack([points, points[0]])
-        self.diffs = np.diff(self.path, axis=0)
-        self.l2s = np.sum(self.diffs**2, axis=1)
+        self.path = np.ascontiguousarray(np.vstack([points, points[0]]), dtype=np.float64)
+        self.diffs = np.ascontiguousarray(np.diff(self.path, axis=0), dtype=np.float64)
+        self.l2s = np.ascontiguousarray(np.sum(self.diffs**2, axis=1), dtype=np.float64)
         if np.any(self.l2s < 1e-12):
             raise ValueError('degenerate centreline segment')
         self.speed, self.lookahead = speed, lookahead
@@ -31,8 +31,13 @@ class CentrelinePurePursuit:
 
     def plan(self, observation, lookahead=None):
         pose = np.asarray(observation['pose'], float)
-        _, distance, fraction, index = nearest_point_on_trajectory_py2(
-            pose[:2], self.path, self.l2s, self.diffs)
+        from ..overtaking.fast_rollout import nearest_on_path_numba
+        if nearest_on_path_numba is not None:
+            _, _, distance, fraction, index = nearest_on_path_numba(
+                float(pose[0]), float(pose[1]), self.path, self.diffs, self.l2s)
+        else:
+            _, distance, fraction, index = nearest_point_on_trajectory_py2(
+                pose[:2], self.path, self.l2s, self.diffs)
         point, _, _ = first_point_on_trajectory_intersecting_circle(
             pose[:2], self.lookahead if lookahead is None else lookahead, self.path, index+fraction, wrap=True)
         if point is None:

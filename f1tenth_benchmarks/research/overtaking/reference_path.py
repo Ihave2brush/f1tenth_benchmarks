@@ -25,12 +25,34 @@ def reference_spline_valid(path, length):
         return False
 
 
+def _matching_static_frenet(geometry, source_frenet, source_pose):
+    """Return a reusable tracker Frenet result only on an exact static pose match."""
+    if (not isinstance(source_frenet, dict) or source_frenet.get('valid') is not True
+            or source_frenet.get('selection_mode') != 'static'
+            or source_frenet.get('geometry_id') != getattr(geometry, 'geometry_id', None)
+            or 'to_frenet' in getattr(geometry, '__dict__', {})):
+        return None
+    xy = source_frenet.get('xy')
+    yaw = source_frenet.get('yaw')
+    if (not isinstance(xy, (list, tuple)) or len(xy) != 2 or yaw is None
+            or float(xy[0]) != float(source_pose[0]) or float(xy[1]) != float(source_pose[1])
+            or float(yaw) != float(source_pose[2])):
+        return None
+    for key in ('s_wrapped', 'd', 'e_psi', 'jacobian'):
+        val = source_frenet.get(key)
+        if val is None or not math.isfinite(float(val)):
+            return None
+    return source_frenet
+
+
 def check_reference_path(geometry, path, source_pose, length, max_lateral_error=None, max_heading_error=None, *,
-                         reference_lookup=None):
+                         reference_lookup=None, source_frenet=None):
     if not reference_spline_valid(path, length) or path.get('geometry_id') != geometry.geometry_id:
         return dict(valid=False, reason='invalid_reference_path_contract')
     try:
-        projection = geometry.to_frenet(source_pose[:2], yaw=source_pose[2])
+        projection = _matching_static_frenet(geometry, source_frenet, source_pose)
+        if projection is None:
+            projection = geometry.to_frenet(source_pose[:2], yaw=source_pose[2])
         if not projection['valid']:
             return dict(valid=False, reason='invalid_reference_source')
         origin = float(path['reference_s_origin'])

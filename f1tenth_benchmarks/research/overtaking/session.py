@@ -103,7 +103,7 @@ def reject_paths(reason, status='rejected'):
 
 
 def make_plan(geometry, state, config, plan_id, trigger='periodic', generator=None, *,
-              occupancy_map=None, reference_lookup=None):
+              occupancy_map=None, reference_lookup=None, source_frenet=None):
     """Five slots even on invalid localization or whole-generator rejection."""
     generator = generator or generate_robust_paths
     has_raster = getattr(geometry, 'raster', None) is not None
@@ -138,7 +138,9 @@ def make_plan(geometry, state, config, plan_id, trigger='periodic', generator=No
                 query_mode=config.query_mode,
                 **({'validation_step_m': config.validation_step_m}
                    if config.validation_step_m is not None else {}),
-                **({'generation_mode': config.generation_mode} if config.generation_mode != 'optimized' else {}))
+                **({'generation_mode': config.generation_mode} if config.generation_mode != 'optimized' else {}),
+                **({'source_frenet': source_frenet}
+                   if source_frenet is not None and getattr(generator, '_supports_source_frenet', False) else {}))
         except ValueError as exc:
             event.update(status='rejected', reason=str(exc), paths=reject_paths(str(exc)))
         else:
@@ -163,7 +165,7 @@ def make_plan(geometry, state, config, plan_id, trigger='periodic', generator=No
                     if path['sampled_valid']:
                         check = check_reference_path(geometry, path, state['pose'], config.lookahead_m,
                             config.max_lateral_error_m, config.max_heading_error_rad,
-                            reference_lookup=reference_lookup)
+                            reference_lookup=reference_lookup, source_frenet=source_frenet)
                         path['reference_contract_check'] = check
                         if not check['valid']:
                             path.update(sampled_valid=False, status='rejected', reason=check['reason'])

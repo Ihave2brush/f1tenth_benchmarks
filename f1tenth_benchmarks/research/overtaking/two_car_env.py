@@ -296,7 +296,8 @@ class TwoCarOvertakingEnv:
                 self.generator.previous.clear()
                 self.generator.target_policy = policy
         return make_plan(self.geometry, ego, self.config, self.control_step, generator=self.generator,
-                         occupancy_map=self.sim.map, reference_lookup=self.reference_lookup)
+                         occupancy_map=self.sim.map, reference_lookup=self.reference_lookup,
+                         source_frenet=ego.get('frenet'))
 
     def _finalize_cost_step(self, selection, started, selection_ready_s, *, control_valid=True):
         """Identical seconds-based boundaries for candidate and raceline steps."""

@@ -140,9 +140,7 @@ class TrackGeometry:
 
     def _check_candidate(self, point, candidate, yaw=None):
         """Local geometry diagnostics; a candidate is not a global selection."""
-        ref = (self._reference_at_u(candidate['u'], candidate['s'])
-               if 'u' in candidate and 'reference' not in self.__dict__
-               else self.reference(candidate['s']))
+        ref = self.reference(candidate['s'])
         tangent = np.asarray(ref['tangent'])
         normal = np.array([-tangent[1], tangent[0]])
         d = float(np.dot(point-np.asarray(candidate['xy']), normal))

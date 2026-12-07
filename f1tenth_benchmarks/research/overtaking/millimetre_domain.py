@@ -16,7 +16,7 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from ..core.geometry.extraction import ray_boundary
+from ..core.geometry.extraction import ray_boundary, ray_boundary_batch
 from .road_table import source_fingerprint
 from .reference_path import REFERENCE_PATH, STATE_PATH
 
@@ -83,10 +83,16 @@ def clearance_lower_grid(raster, corridor):
     return np.maximum(0., (distance-math.sqrt(2))*raster.resolution)
 
 
-def blocked_centre_tree(raster, corridor):
+def blocked_centre_tree(raster, corridor, *, boundary_only=False):
     """Include one outside border; no exterior square can be closer than it."""
     free = np.pad((raster.occupancy == 0) & corridor, 1, constant_values=False)
-    rows, columns = np.nonzero(~free)
+    blocked = ~free
+    if boundary_only:
+        # Any point inside a free cell can only have its nearest blocked pixel
+        # among blocked cells adjacent to the free region (deep interior blocked
+        # pixels always have a strictly closer cardinal neighbor toward the free cell).
+        blocked = blocked & ndimage.binary_dilation(free, structure=np.ones((3, 3), dtype=bool))
+    rows, columns = np.nonzero(blocked)
     points = raster.pixel_to_map(columns-1, rows-1)
     return cKDTree(points)
 
@@ -229,6 +235,10 @@ class MillimetreDomain:
         self.arrays, self.metadata = arrays, metadata
         self.step = float(metadata['step_m'])
         self.length = float(metadata['length_m'])
+        self._edges_ext = None
+        if 'edges' in arrays:
+            edges = np.asarray(arrays['edges'], dtype=float)
+            self._edges_ext = np.r_[edges, edges[1:] + self.length]
 
     @classmethod
     def build(cls, geometry, step=.001, margin=.2, window=.025, numeric_guard=.0005, progress=None):
@@ -258,15 +268,13 @@ class MillimetreDomain:
             minus = geometry.curve.sample((sites-.001) % length)[3]
             kp = (plus-minus)/.002
         bound = curvature_upper_bound(geometry)
-        left, right = [], []
-        for i in range(len(sites)):
-            _, dl, _, lr = ray_boundary(geometry.raster, xy[i], normal[i], geometry.corridor)
-            _, dr, _, rr = ray_boundary(geometry.raster, xy[i], -normal[i], geometry.corridor)
-            if lr is not None or rr is not None:
-                raise ValueError('invalid offline ray at row '+str(i))
-            left.append(dl)
-            right.append(-dr)
-        raw_lo, raw_hi = np.array(right), np.array(left)
+        raw_hi, bad_left = ray_boundary_batch(geometry.raster, xy, normal, geometry.corridor)
+        if bad_left is not None:
+            raise ValueError('invalid offline ray at row '+str(bad_left))
+        raw_right, bad_right = ray_boundary_batch(geometry.raster, xy, -normal, geometry.corridor)
+        if bad_right is not None:
+            raise ValueError('invalid offline ray at row '+str(bad_right))
+        raw_lo = -raw_right
         d_first = math.floor(float(raw_lo.min())/step)
         d_last = math.ceil(float(raw_hi.max())/step)
         d_centres = (np.arange(d_first, d_last)+.5)*step
@@ -274,7 +282,8 @@ class MillimetreDomain:
         # F_s=(1-kappa*d)t and F_d=n. Bound displacement of the whole
         # rectangle from its exact centre, plus numerical conversion reserve.
         radius = (1+bound*max_d)*np.diff(edges)/2+step/2+numeric_guard
-        tree = blocked_centre_tree(geometry.raster, geometry.corridor)
+        tree = blocked_centre_tree(geometry.raster, geometry.corridor, boundary_only=True)
+        free_grid = (geometry.raster.occupancy == 0) & geometry.corridor
         lo = np.full(len(sites), np.nan)
         hi = np.full(len(sites), np.nan)
         accepted_cells = 0
@@ -283,17 +292,24 @@ class MillimetreDomain:
         multiple_run_rows = 0
         for begin in range(0, len(sites), 32):
             end = min(begin+32, len(sites))
-            points = xy[begin:end, None, :]+d_centres[None, :, None]*normal[begin:end, None, :]
-            local = geometry.raster.map_to_local(points)/geometry.raster.resolution
-            cols = np.floor(local[..., 0]).astype(int)
-            rows = geometry.raster.height-1-np.floor(local[..., 1]).astype(int)
-            inside = ((cols >= 0) & (cols < geometry.raster.width) &
-                      (rows >= 0) & (rows < geometry.raster.height))
-            safe = np.zeros(inside.shape, dtype=bool)
-            clearance = clearance_lower_at_points(geometry.raster, tree, points)
-            safe = inside & (clearance > margin+radius[begin:end, None])
-            safe &= ((d_centres[None, :]-step/2 >= raw_lo[begin:end, None]) &
-                     (d_centres[None, :]+step/2 <= raw_hi[begin:end, None]))
+            in_ray = ((d_centres[None, :]-step/2 >= raw_lo[begin:end, None]) &
+                      (d_centres[None, :]+step/2 <= raw_hi[begin:end, None]))
+            safe = np.zeros(in_ray.shape, dtype=bool)
+            if in_ray.any():
+                points = xy[begin:end, None, :]+d_centres[None, :, None]*normal[begin:end, None, :]
+                local = geometry.raster.map_to_local(points)/geometry.raster.resolution
+                cols = np.floor(local[..., 0]).astype(int)
+                rows = geometry.raster.height-1-np.floor(local[..., 1]).astype(int)
+                cand = (in_ray & (cols >= 0) & (cols < geometry.raster.width) &
+                        (rows >= 0) & (rows < geometry.raster.height))
+                if cand.any():
+                    cand_rows, cand_cols = np.nonzero(cand)
+                    is_free = free_grid[rows[cand_rows, cand_cols], cols[cand_rows, cand_cols]]
+                    if is_free.any():
+                        fr, fc = cand_rows[is_free], cand_cols[is_free]
+                        clearance = clearance_lower_at_points(geometry.raster, tree, points[fr, fc])
+                        passed = clearance > margin+radius[begin + fr]
+                        safe[fr[passed], fc[passed]] = True
             packed[begin:end] = np.packbits(safe, axis=1)
             accepted_cells += int(safe.sum())
             # Preserve every safe cell on disk. Select the widest connected
@@ -381,10 +397,32 @@ class MillimetreDomain:
         return inside & (((byte >> (7-clipped % 8)) & 1) != 0)
 
     def reference(self, source_s):
-        wrapped = np.asarray(source_s) % self.length
+        wrapped = np.asarray(source_s, dtype=float) % self.length
         sites = self.arrays['sites']
+        kappa = self.arrays['kappa']
+        L = self.length
+        s0, s1 = float(sites[0]), float(sites[-1])
+        span = (s0 + L) - s1
+        v_end, v_start = float(kappa[-1]), float(kappa[0])
+
         def interp(position):
-            return np.interp(position, sites, self.arrays['kappa'], period=self.length)
+            w = np.asarray(position, dtype=float) % L
+            out = np.interp(w, sites, kappa)
+            if np.ndim(w) == 0:
+                wf = float(w)
+                if wf < s0:
+                    return v_end + ((wf + L - s1) / span) * (v_start - v_end)
+                if wf > s1:
+                    return v_end + ((wf - s1) / span) * (v_start - v_end)
+                return out
+            lo = w < s0
+            if lo.any():
+                out[lo] = v_end + ((w[lo] + L - s1) / span) * (v_start - v_end)
+            hi = w > s1
+            if hi.any():
+                out[hi] = v_end + ((w[hi] - s1) / span) * (v_start - v_end)
+            return out
+
         k = interp(wrapped)
         # Match the legacy finite-difference definition on the SAME lookup
         # curve. Interpolating precomputed k' separately smears knot transitions.
@@ -395,9 +433,9 @@ class MillimetreDomain:
         if not 0 < length < self.length:
             raise ValueError('horizon must be positive and shorter than lap')
         start = float(s0 % self.length)
-        edges = self.arrays['edges']
-        extended = np.r_[edges, edges[1:]+self.length]
-        selected = extended[(extended > start) & (extended < start+length)]
+        i0 = int(np.searchsorted(self._edges_ext, start, side='right'))
+        i1 = int(np.searchsorted(self._edges_ext, start+length, side='left'))
+        selected = self._edges_ext[i0:i1]
         distance = np.r_[0., selected-start, length]
         indices = self.indices(start+(distance[:-1]+distance[1:])/2)
         return distance, indices
