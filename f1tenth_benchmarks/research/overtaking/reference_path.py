@@ -26,17 +26,32 @@ def reference_spline_valid(path, length):
 
 
 def _matching_static_frenet(geometry, source_frenet, source_pose):
-    """Return a reusable tracker Frenet result only on an exact static pose match."""
-    if (not isinstance(source_frenet, dict) or source_frenet.get('valid') is not True
-            or source_frenet.get('selection_mode') != 'static'
+    """Return a reusable tracker Frenet result only on an exact static pose match.
+
+    `FrenetTracker.update` emits `selection_mode` in {'global_initialization',
+    'continuity'} and sets `static_projection_matches=True` when and only when
+    the accepted projection is mathematically identical to a fresh static
+    `geometry.to_frenet(source_pose[:2], yaw=source_pose[2])` call (same
+    closest candidate, no static ambiguity). Legacy callers providing an
+    explicit `selection_mode == 'static'` marker are also accepted.
+    """
+    is_static_equivalent = (
+        source_frenet.get('selection_mode') == 'static'
+        or source_frenet.get('static_projection_matches') is True
+    ) if isinstance(source_frenet, dict) else False
+    if (not is_static_equivalent or source_frenet.get('valid') is not True
             or source_frenet.get('geometry_id') != getattr(geometry, 'geometry_id', None)
             or 'to_frenet' in getattr(geometry, '__dict__', {})):
         return None
     xy = source_frenet.get('xy')
     yaw = source_frenet.get('yaw')
     if (not isinstance(xy, (list, tuple)) or len(xy) != 2 or yaw is None
-            or float(xy[0]) != float(source_pose[0]) or float(xy[1]) != float(source_pose[1])
-            or float(yaw) != float(source_pose[2])):
+            or float(xy[0]) != float(source_pose[0]) or float(xy[1]) != float(source_pose[1])):
+        return None
+    # `FrenetTracker.update` normalizes yaw via `adapt_pose` into [-pi, pi),
+    # which can differ from raw simulator yaw by 2*pi multiples or ~1e-16 rad.
+    yaw_diff = (float(yaw) - float(source_pose[2]) + math.pi) % (2.0 * math.pi) - math.pi
+    if not math.isfinite(yaw_diff) or abs(yaw_diff) > 1e-12:
         return None
     for key in ('s_wrapped', 'd', 'e_psi', 'jacobian'):
         val = source_frenet.get(key)

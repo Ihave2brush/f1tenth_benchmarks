@@ -187,7 +187,7 @@ def run(output, map_name='my_map', domain_dir=None, seconds=12., gap=2., ego_spe
         raceline_path=None, raceline_speed=None, skip_raceline_candidates=False,
         cost_selector='native', cost_weight_length=None, cost_weight_risk=None, cost_weight_progress=None,
         cost_scale_length_m=None, cost_scale_risk_m=None, cost_scale_progress_m=None, cost_clearance_ref_m=None, cost_switch_margin=None,
-        warmup_steps=0):
+        warmup_steps=3):
     cost_policy=_weighted_policy(cost_selector,phase,
         (cost_weight_length,cost_weight_risk,cost_weight_progress),
         (cost_scale_length_m,cost_scale_risk_m,cost_scale_progress_m),cost_clearance_ref_m,cost_switch_margin)
@@ -197,6 +197,8 @@ def run(output, map_name='my_map', domain_dir=None, seconds=12., gap=2., ego_spe
         raise ValueError('invalid duration or wall clearance')
     if laps is not None and (type(laps) is not int or laps < 1):
         raise ValueError('laps must be a positive integer')
+    if type(warmup_steps) is not int or warmup_steps < 0:
+        raise ValueError('warmup_steps must be a non-negative integer')
     out = Path(output)
     if out.exists():
         raise FileExistsError('choose a new output directory')
@@ -218,8 +220,11 @@ def run(output, map_name='my_map', domain_dir=None, seconds=12., gap=2., ego_spe
             **(dict(cost_policy=cost_policy) if cost_policy is not None else {}),
         )
     if warmup_steps:
-        # Optional pre-run JIT warmup: compiles Numba kernels on a throwaway env
-        # and immediately reclaims ~80k cyclic compiler objects via gc.collect().
+        # Default pre-run JIT warmup: compiles all Numba hot-path kernels
+        # (dynamics, 3-disc occupancy, fast rollout, B-spline repair) on a
+        # throwaway env before `frozen_startup_gc()` freezes startup survivors,
+        # preventing cold JIT latency and compiler garbage from leaking into
+        # the timed control loop. Pass `warmup_steps=0` to opt out.
         warmup_two_car_runtime(_make_env, steps=warmup_steps)
     env = _make_env()
     frames = [env.reset()]
@@ -365,8 +370,8 @@ def main():
         parser.add_argument('--cost-scale-'+name+'-m',type=float)
     parser.add_argument('--cost-clearance-ref-m',type=float)
     parser.add_argument('--cost-switch-margin',type=float)
-    parser.add_argument('--warmup-steps', type=int, default=0,
-                        help='throwaway JIT warmup steps + post-warmup gc.collect() before timed loop')
+    parser.add_argument('--warmup-steps', type=int, default=3,
+                        help='throwaway JIT warmup steps + post-warmup GC cleanup before timed loop (0 to disable)')
     args = vars(parser.parse_args())
     try:
         _weighted_policy(args['cost_selector'],args['phase'],

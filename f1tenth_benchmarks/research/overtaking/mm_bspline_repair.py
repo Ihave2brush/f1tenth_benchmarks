@@ -148,6 +148,38 @@ else:
     _slsqp_curv_jac_numba = None
 
 
+_NUMBA_WARMED_UP = False
+
+
+def _warmup_numba_kernels():
+    """Compile the four B-spline repair Numba kernels once per process.
+
+    `BudgetedDomainGenerator.__call__` enforces a cooperative wall-clock
+    `budget_s` starting on entry. Without compiling these `@njit` kernels in
+    `__init__` before the deadline clock starts, a cold first call on slower
+    CPUs (e.g. 2-vCPU CI runners or cold-boot edge boards) spends >0.5 s in
+    LLVM compilation inside the budget window and falsely times out repair.
+    """
+    global _NUMBA_WARMED_UP
+    if _NUMBA_WARMED_UP or _njit is None:
+        return
+    c = np.zeros((2, 1), dtype=np.float64)
+    x = np.array([0.0, 1.0], dtype=np.float64)
+    pts = np.array([0.0, 0.5], dtype=np.float64)
+    _eval_ppoly_val_numba(c, x, pts)
+    _eval_ppoly_012_numba(c, x, pts)
+    B = np.zeros((2, 2), dtype=np.float64)
+    coef = np.zeros(2, dtype=np.float64)
+    k = np.zeros(2, dtype=np.float64)
+    lo = np.full(2, -1.0, dtype=np.float64)
+    hi = np.full(2, 1.0, dtype=np.float64)
+    con_buf = np.empty(14, dtype=np.float64)
+    jac_buf = np.zeros((14, 2), dtype=np.float64)
+    _slsqp_constraints_numba(B, B, B, coef, k, k, lo, hi, 1.0, 1.0, con_buf)
+    _slsqp_curv_jac_numba(B, B, B, coef, k, k, jac_buf)
+    _NUMBA_WARMED_UP = True
+
+
 def _cached_uniform_basis(length, n_basis=8):
     key = (float(length), int(n_basis))
     entry = _BASIS_GRID_CACHE.get(key)
@@ -397,6 +429,8 @@ class BudgetedDomainGenerator(DomainGenerator):
         self.warm_start_mode = warm_start_mode
         self.previous = {}
         self.requests = 0
+        # Pre-compile Numba repair kernels outside any cooperative `budget_s` clock.
+        _warmup_numba_kernels()
 
     def __call__(self, geometry, x, y, yaw, **settings):
         started = perf_counter()

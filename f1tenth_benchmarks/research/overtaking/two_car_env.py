@@ -100,16 +100,16 @@ def warmup_two_car_runtime(env_factory, *, steps=25, freeze_survivors=False):
     executed = 0
     if steps > 0:
         warm_env = env_factory()
-        warm_env.reset()
+        frame = warm_env.reset()
         for _ in range(int(steps)):
-            if warm_env.frame['terminal_reason'] is not None:
+            if frame['terminal_reason'] is not None:
                 break
-            warm_env.step()
+            _, frame = warm_env.step()
             executed += 1
         # Drop all references to the throwaway warmup environment before
         # running full GC so both warmup frames and Numba compiler cycles are
         # reclaimed during startup instead of stalling a real-time control step.
-        del warm_env
+        del frame, warm_env
     gc_stats = reclaim_startup_gc_garbage(freeze_survivors=freeze_survivors)
     return dict(
         warmup_steps=executed,

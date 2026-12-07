@@ -323,3 +323,68 @@ def test_reclaim_startup_gc_garbage_and_warmup_runtime():
     assert warm['warmup_ms'] >= 0.0
     assert warm['gc_ms'] >= 0.0
     assert warm['gc_frozen'] is False
+
+
+def test_tracker_static_projection_reuse_and_crossing_guard():
+    """Verify FrenetTracker emits static_projection_matches and reuse skips to_frenet."""
+    import math
+    from f1tenth_benchmarks.research.core.geometry.tracker import FrenetTracker, TrackingOptions
+    from f1tenth_benchmarks.research.overtaking.reference_path import _matching_static_frenet
+    from f1tenth_benchmarks.research.overtaking.track_data import TrackData
+
+    track = TrackData('maps/frenet/my_map/geometry', 'maps/my_map.yaml')
+    geom = track.geometry
+    tracker = FrenetTracker(geom, TrackingOptions(max_speed_mps=3.0))
+
+    ref0 = geom.reference(0.5)
+    pose0 = [float(ref0['xy'][0]), float(ref0['xy'][1]), float(ref0['psi'])]
+    f0 = tracker.update(pose0[:2], pose0[2], timestamp=0.0, geometry_id=geom.geometry_id)
+    assert f0['valid'] is True
+    assert f0['selection_mode'] == 'global_initialization'
+    assert f0['static_projection_matches'] is True
+    assert _matching_static_frenet(geom, f0, pose0) is f0
+
+    ref1 = geom.reference(0.6)
+    pose1 = [float(ref1['xy'][0]), float(ref1['xy'][1]), float(ref1['psi'])]
+    f1 = tracker.update(pose1[:2], pose1[2], timestamp=0.1, geometry_id=geom.geometry_id)
+    assert f1['valid'] is True
+    assert f1['selection_mode'] == 'continuity'
+    assert f1['static_projection_matches'] is True
+    assert _matching_static_frenet(geom, f1, pose1) is f1
+
+    # Wrapped yaw equivalent (+2*pi) must still match; heading shift must NOT.
+    assert _matching_static_frenet(geom, f1, [pose1[0], pose1[1], pose1[2] + 2.0 * math.pi]) is f1
+    assert _matching_static_frenet(geom, f1, [pose1[0], pose1[1], pose1[2] + 1e-4]) is None
+
+    # Continuity projection at a statically ambiguous crossing point must NOT be reused.
+    crossing_frenet = dict(f1, static_projection_matches=False)
+    assert _matching_static_frenet(geom, crossing_frenet, pose1) is None
+
+    # Pose mismatch must NOT be reused.
+    assert _matching_static_frenet(geom, f1, [pose1[0] + 1e-4, pose1[1], pose1[2]]) is None
+
+
+def test_runner_defaults_nonzero_warmup_steps_and_validates(monkeypatch, tmp_path, capsys):
+    """Verify CLI defaults to nonzero warmup_steps so JIT compiles before frozen_startup_gc."""
+    import sys
+    import pytest
+    from f1tenth_benchmarks.research import run_two_car_candidates as runner
+
+    with pytest.raises(ValueError, match='warmup_steps'):
+        runner.run(tmp_path / 'bad', map_name='new', warmup_steps=-1)
+
+    captured = {}
+    monkeypatch.setattr(runner, 'run', lambda **kw: captured.update(kw) or {})
+    monkeypatch.setattr(sys, 'argv', ['runner', '--output', 'unused', '--map', 'new'])
+    runner.main()
+    capsys.readouterr()
+    assert captured['warmup_steps'] == 3
+
+
+def test_mm_bspline_repair_warms_numba_outside_budget():
+    """Verify _warmup_numba_kernels runs idempotently before repair deadline starts."""
+    from f1tenth_benchmarks.research.overtaking import mm_bspline_repair as repair
+
+    repair._warmup_numba_kernels()
+    if repair._njit is not None:
+        assert repair._NUMBA_WARMED_UP is True
