@@ -271,3 +271,55 @@ def test_mm_bspline_numba_ppoly_and_slsqp_parity():
     cj_p = curvature_jacobian(B, D1, D2, coef, k, kp)
     jac_p = np.vstack([B, -B, -D1, D1, -k[:, None] * B, -cj_p, cj_p])
     assert np.max(np.abs(jac_n - jac_p)) < 1e-13
+
+
+def test_reclaim_startup_gc_garbage_and_warmup_runtime():
+    """Verify post-warmup GC reclamation, freeze/unfreeze scoping, and warmup helper."""
+    import gc
+    from f1tenth_benchmarks.research.overtaking.two_car_env import (
+        frozen_startup_gc,
+        reclaim_startup_gc_garbage,
+        warmup_two_car_runtime,
+    )
+
+    # Create a cyclic reference island mimicking Numba compiler temporaries.
+    a, b = [], []
+    a.append(b)
+    b.append(a)
+    del a, b
+
+    stats = reclaim_startup_gc_garbage(freeze_survivors=False)
+    assert stats['collected'] >= 2
+    assert stats['elapsed_ms'] >= 0.0
+    assert stats['frozen'] is False
+
+    # Verify frozen_startup_gc freezes static objects on enter and unfreezes on exit.
+    with frozen_startup_gc() as fstats:
+        assert fstats['frozen'] is True
+        assert fstats['frozen_count'] > 0
+        assert gc.get_freeze_count() > 0
+    assert gc.get_freeze_count() == 0
+
+    # Verify warmup_two_car_runtime executes requested steps and stops on terminal_reason.
+    calls = {'reset': 0, 'step': 0}
+
+    class DummyWarmEnv:
+        def __init__(self):
+            self.frame = {'terminal_reason': None}
+
+        def reset(self):
+            calls['reset'] += 1
+            return self.frame
+
+        def step(self):
+            calls['step'] += 1
+            if calls['step'] >= 3:
+                self.frame = {'terminal_reason': 'done'}
+            return {}, self.frame
+
+    warm = warmup_two_car_runtime(DummyWarmEnv, steps=10, freeze_survivors=False)
+    assert calls == {'reset': 1, 'step': 3}
+    assert warm['warmup_steps'] == 3
+    assert warm['warmup_ms'] >= 0.0
+    assert warm['gc_ms'] >= 0.0
+    assert warm['gc_frozen'] is False

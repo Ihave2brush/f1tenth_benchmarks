@@ -17,7 +17,13 @@ from f1tenth_benchmarks.utils.BasePlanner import load_parameter_file
 from .continuous_logging import _json_safe
 from .overtaking.millimetre_domain import MillimetreDomain
 from .overtaking.track_data import TrackData
-from .overtaking.two_car_env import TwoCarOvertakingEnv, sample_candidate_xy, select_candidate_default
+from .overtaking.two_car_env import (
+    TwoCarOvertakingEnv,
+    frozen_startup_gc,
+    sample_candidate_xy,
+    select_candidate_default,
+    warmup_two_car_runtime,
+)
 from .run_two_car import plot
 
 
@@ -180,7 +186,8 @@ def run(output, map_name='my_map', domain_dir=None, seconds=12., gap=2., ego_spe
         rolling_start=False, laps=None, curve_speed_control=False, measured_bend_caps=False,
         raceline_path=None, raceline_speed=None, skip_raceline_candidates=False,
         cost_selector='native', cost_weight_length=None, cost_weight_risk=None, cost_weight_progress=None,
-        cost_scale_length_m=None, cost_scale_risk_m=None, cost_scale_progress_m=None, cost_clearance_ref_m=None, cost_switch_margin=None):
+        cost_scale_length_m=None, cost_scale_risk_m=None, cost_scale_progress_m=None, cost_clearance_ref_m=None, cost_switch_margin=None,
+        warmup_steps=0):
     cost_policy=_weighted_policy(cost_selector,phase,
         (cost_weight_length,cost_weight_risk,cost_weight_progress),
         (cost_scale_length_m,cost_scale_risk_m,cost_scale_progress_m),cost_clearance_ref_m,cost_switch_margin)
@@ -198,15 +205,23 @@ def run(output, map_name='my_map', domain_dir=None, seconds=12., gap=2., ego_spe
     margin = physics.vehicle_width / 2 + wall_clearance
     domain, directory = _load_domain(track, map_name, domain_dir, out, margin)
     order = (preferred_candidate,) + tuple(i for i in (3, 2, 4, 1, 5) if i != preferred_candidate)
-    env = TwoCarOvertakingEnv(track, domain, ego_speed, lead_speed, gap, ego_start_s, budget_ms/1000,
-                              wall_clearance, pair_clearance,
-                              selector=partial(select_candidate_default, preferred_order=order), phase=phase,
-                              original_esp_control=original_esp_control, path_lookahead_m=path_lookahead_m,
-                              rolling_start=rolling_start, curve_speed_control=curve_speed_control,
-                              measured_bend_caps=((151., 166., 3.9), (184., 202., 3.8)) if measured_bend_caps else (),
-                              raceline_path=raceline_path, raceline_speed=raceline_speed,
-                              raceline_candidates=not skip_raceline_candidates,
-                              **(dict(cost_policy=cost_policy) if cost_policy is not None else {}))
+    def _make_env():
+        return TwoCarOvertakingEnv(
+            track, domain, ego_speed, lead_speed, gap, ego_start_s, budget_ms/1000,
+            wall_clearance, pair_clearance,
+            selector=partial(select_candidate_default, preferred_order=order), phase=phase,
+            original_esp_control=original_esp_control, path_lookahead_m=path_lookahead_m,
+            rolling_start=rolling_start, curve_speed_control=curve_speed_control,
+            measured_bend_caps=((151., 166., 3.9), (184., 202., 3.8)) if measured_bend_caps else (),
+            raceline_path=raceline_path, raceline_speed=raceline_speed,
+            raceline_candidates=not skip_raceline_candidates,
+            **(dict(cost_policy=cost_policy) if cost_policy is not None else {}),
+        )
+    if warmup_steps:
+        # Optional pre-run JIT warmup: compiles Numba kernels on a throwaway env
+        # and immediately reclaims ~80k cyclic compiler objects via gc.collect().
+        warmup_two_car_runtime(_make_env, steps=warmup_steps)
+    env = _make_env()
     frames = [env.reset()]
     cars = ('ego_state', 'lead_state')
     origins = {car: frames[0][car]['frenet'].get('s_unwrapped') for car in cars}
@@ -215,49 +230,53 @@ def run(output, map_name='my_map', domain_dir=None, seconds=12., gap=2., ego_spe
     selected, valid = Counter(), Counter()
     plan_times, cycle_times = [], []
     cost_sources=[] if cost_policy is not None else None
-    for _ in range(math.ceil(seconds/env.config.control_dt_s)):
-        if frames[-1]['terminal_reason'] is not None:
-            break
-        outer_started=perf_counter() if cost_policy is not None else None
-        transition, frame = env.step()
-        plan = transition['plan']
-        if cost_policy is not None:
-            diagnostic=env.last_cost_selection
-            if diagnostic is None:
-                raise RuntimeError('weighted Env did not deliver source diagnostics')
-            diagnostic['timing'].update(
-                plan_generation_s=plan.get('wall_time_s')if plan else None,
-                selector_total_s=transition.get('decision',{}).get('wall_time_s'))
-            for metric in ('guard_view_s','fast_features_s','ranking_s','cost_total_s'):
-                values=[p.get('timing',{}).get(metric)for p in diagnostic['pools']]
-                diagnostic['timing'][metric]=sum(values) if values and all(v is not None for v in values) else None
-            cost_sources.append(diagnostic)
-            diagnostic['timing']['full_cycle_s']=perf_counter()-outer_started
-        cycle_times.append(transition['cycle_wall_time_s'])
-        if plan is not None:
-            plan_times.append(plan['wall_time_s'])
-            valid[plan['sampled_valid_count']] += 1
-            if transition['selection_reason'] != 'raceline':
-                selected[transition['selected_candidate_id']] += 1
-        frames[-1] = dict(frames[-1], **transition)
-        frames.append(frame)
-        if laps is not None:
-            for car in cars:
-                progress = frame[car]['frenet'].get('s_unwrapped')
-                if progress is None:
-                    continue
-                times = laps_at[car]
-                while len(times) < laps and progress-origins[car] >= (len(times)+1)*env.length:
-                    times.append(frame['time_s'])
-                    print(f"{car}: lap {len(times)}/{laps} at {frame['time_s']:.2f} s", flush=True)
-            if phase == 2 and transition['decision']['completed_passes'] > len(pass_times):
-                pass_times.append(frames[-2]['time_s'])
-                print(f'Pass {len(pass_times)} completed at {pass_times[-1]:.2f} s', flush=True)
-            if len(cycle_times) % 300 == 0:
-                print(f"Progress: {frame['time_s']:.1f} s · {len(pass_times)} completed passes", flush=True)
-            if all(len(times) == laps for times in laps_at.values()) and not frame['terminal_reason']:
-                frame['terminal_reason'] = 'lap_target_reached'
+    # Reclaim startup/Numba JIT cyclic garbage and freeze static startup objects
+    # for the duration of the control loop so CPython Gen-2 GC does not stall a
+    # step for ~83 ms while re-scanning ~210k static module/Numba objects.
+    with frozen_startup_gc():
+        for _ in range(math.ceil(seconds/env.config.control_dt_s)):
+            if frames[-1]['terminal_reason'] is not None:
                 break
+            outer_started=perf_counter() if cost_policy is not None else None
+            transition, frame = env.step()
+            plan = transition['plan']
+            if cost_policy is not None:
+                diagnostic=env.last_cost_selection
+                if diagnostic is None:
+                    raise RuntimeError('weighted Env did not deliver source diagnostics')
+                diagnostic['timing'].update(
+                    plan_generation_s=plan.get('wall_time_s')if plan else None,
+                    selector_total_s=transition.get('decision',{}).get('wall_time_s'))
+                for metric in ('guard_view_s','fast_features_s','ranking_s','cost_total_s'):
+                    values=[p.get('timing',{}).get(metric)for p in diagnostic['pools']]
+                    diagnostic['timing'][metric]=sum(values) if values and all(v is not None for v in values) else None
+                cost_sources.append(diagnostic)
+                diagnostic['timing']['full_cycle_s']=perf_counter()-outer_started
+            cycle_times.append(transition['cycle_wall_time_s'])
+            if plan is not None:
+                plan_times.append(plan['wall_time_s'])
+                valid[plan['sampled_valid_count']] += 1
+                if transition['selection_reason'] != 'raceline':
+                    selected[transition['selected_candidate_id']] += 1
+            frames[-1] = dict(frames[-1], **transition)
+            frames.append(frame)
+            if laps is not None:
+                for car in cars:
+                    progress = frame[car]['frenet'].get('s_unwrapped')
+                    if progress is None:
+                        continue
+                    times = laps_at[car]
+                    while len(times) < laps and progress-origins[car] >= (len(times)+1)*env.length:
+                        times.append(frame['time_s'])
+                        print(f"{car}: lap {len(times)}/{laps} at {frame['time_s']:.2f} s", flush=True)
+                if phase == 2 and transition['decision']['completed_passes'] > len(pass_times):
+                    pass_times.append(frames[-2]['time_s'])
+                    print(f'Pass {len(pass_times)} completed at {pass_times[-1]:.2f} s', flush=True)
+                if len(cycle_times) % 300 == 0:
+                    print(f"Progress: {frame['time_s']:.1f} s · {len(pass_times)} completed passes", flush=True)
+                if all(len(times) == laps for times in laps_at.values()) and not frame['terminal_reason']:
+                    frame['terminal_reason'] = 'lap_target_reached'
+                    break
     end = frames[-1]
     report = dict(map=map_name, lidar='disabled', candidate_control_enabled=True,
                   domain_dir=str(directory.resolve()), domain_fingerprint=domain.metadata['source_fingerprint'],
@@ -346,6 +365,8 @@ def main():
         parser.add_argument('--cost-scale-'+name+'-m',type=float)
     parser.add_argument('--cost-clearance-ref-m',type=float)
     parser.add_argument('--cost-switch-margin',type=float)
+    parser.add_argument('--warmup-steps', type=int, default=0,
+                        help='throwaway JIT warmup steps + post-warmup gc.collect() before timed loop')
     args = vars(parser.parse_args())
     try:
         _weighted_policy(args['cost_selector'],args['phase'],

@@ -1,5 +1,7 @@
 """Synchronous, LiDAR-free two-car candidate tracking and overtaking."""
 
+from contextlib import contextmanager
+import gc
 import math
 from time import perf_counter
 
@@ -20,6 +22,102 @@ from .raceline_cruise import RacelineCruise, local_track_gap
 from .reference_lookup import get_reference_lookup
 from .session import SessionConfig, make_plan
 from .two_car_decision import OvertakingSelector
+
+
+def reclaim_startup_gc_garbage(*, freeze_survivors=False):
+    """Run a full CPython GC pass right after startup/Numba JIT warmup.
+
+    Why this is needed before entering a real-time control loop (2-part root cause):
+      1. Numba JIT cyclic leftovers (`gc.collect()`):
+         First-call Numba `@njit` compilation (vehicle dynamics, 3-disc occupancy,
+         fast rollout, DDA raycast, and B-spline PPoly kernels) leaves ~83,000+
+         cyclic compiler/IR temporary objects in CPython's GC heap. Reclaiming
+         them upfront avoids a mid-run ~85 ms collection.
+      2. Static startup heap traversal (`gc.freeze()` via `freeze_survivors=True`):
+         Even after `gc.collect()`, ~210,000 static module/Numba/SciPy/domain
+         objects remain tracked in Generation 2. Whenever long-lived buffers
+         grow (e.g., retaining 738 frames in a 3-lap replay) and cross CPython's
+         Gen-2 threshold (`long_lived_pending > long_lived_total / 4`), Gen-2
+         walks all ~210,000 static startup objects (~83 ms pause!) even to free
+         < 400 objects — observed at STEP 389 / 429 on `new` 3-lap and STEP 47
+         on `my_map` (where the pause also triggered a false 40 ms B-spline
+         repair timeout).
+      - Calling `gc.freeze()` moves surviving startup objects into CPython's
+        permanent generation so Gen-2 skips scanning them (cutting the 3-lap
+        recording worst pause from ~83 ms to ~13.7 ms with 0 steps > 40 ms,
+        and keeping online real-time loops at <= 0.1 ms GC overhead).
+      - Prefer `frozen_startup_gc()` when entering a scoped simulation loop so
+        `gc.unfreeze()` automatically restores normal GC tracking on exit.
+    """
+    started = perf_counter()
+    collected = gc.collect()
+    frozen_count = 0
+    if freeze_survivors and hasattr(gc, 'freeze'):
+        gc.freeze()
+        frozen_count = gc.get_freeze_count() if hasattr(gc, 'get_freeze_count') else 0
+    return dict(
+        collected=int(collected),
+        elapsed_ms=float((perf_counter() - started) * 1000.0),
+        frozen=bool(freeze_survivors and hasattr(gc, 'freeze')),
+        frozen_count=int(frozen_count),
+    )
+
+
+@contextmanager
+def frozen_startup_gc():
+    """Reclaim startup GC garbage and freeze static survivors for a timed loop.
+
+    On entry: runs `gc.collect()` + `gc.freeze()` so CPython Gen-2 GC does not
+    spend ~83 ms re-scanning ~210k static Numba/SciPy/domain startup objects
+    during real-time control or multi-lap replay recording.
+    On exit: calls `gc.unfreeze()` so subsequent code (or unit tests sharing the
+    same interpreter) keeps normal CPython GC tracking.
+    """
+    stats = reclaim_startup_gc_garbage(freeze_survivors=True)
+    try:
+        yield stats
+    finally:
+        if stats['frozen'] and hasattr(gc, 'unfreeze'):
+            gc.unfreeze()
+
+
+def warmup_two_car_runtime(env_factory, *, steps=25, freeze_survivors=False):
+    """Compile all Numba hot-path kernels on a throwaway env, then reclaim JIT garbage.
+
+    Parameters
+    ----------
+    env_factory:
+        Zero-argument callable returning a fresh `TwoCarOvertakingEnv` instance.
+    steps:
+        Number of throwaway warmup steps to execute so dynamics, 3-disc wall
+        checks, rollout evaluation, and B-spline repair paths are JIT-compiled
+        before timed control begins.
+    freeze_survivors:
+        If True, call `gc.freeze()` after `gc.collect()` so static startup
+        objects are excluded from future Gen-2 GC traversals.
+    """
+    started = perf_counter()
+    executed = 0
+    if steps > 0:
+        warm_env = env_factory()
+        warm_env.reset()
+        for _ in range(int(steps)):
+            if warm_env.frame['terminal_reason'] is not None:
+                break
+            warm_env.step()
+            executed += 1
+        # Drop all references to the throwaway warmup environment before
+        # running full GC so both warmup frames and Numba compiler cycles are
+        # reclaimed during startup instead of stalling a real-time control step.
+        del warm_env
+    gc_stats = reclaim_startup_gc_garbage(freeze_survivors=freeze_survivors)
+    return dict(
+        warmup_steps=executed,
+        warmup_ms=float((perf_counter() - started) * 1000.0),
+        gc_collected=gc_stats['collected'],
+        gc_ms=gc_stats['elapsed_ms'],
+        gc_frozen=gc_stats['frozen'],
+    )
 
 
 def sample_candidate_xy(geometry, path, length_m, step_m=.02, *, reference_lookup=None, reference_cache=None):
