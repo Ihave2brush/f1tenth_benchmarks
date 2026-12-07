@@ -246,7 +246,9 @@ class BudgetedDomainGenerator(DomainGenerator):
                         independent = validator.check(BSpline(basis.t.copy(), coefficients.copy(), basis.k), target, deadline)
                         if not independent['valid']:
                             break
-                        reference = geometry.reference(start['s'])
+                        from .reference_lookup import get_reference_lookup
+                        lookup = get_reference_lookup(geometry, domain=self.domain)
+                        reference = lookup.reference(start['s']) if lookup is not None else geometry.reference(start['s'])
                         d0, p0 = float(spline(0.)), float(spline(0., nu=1))
                         tangent = reference['tangent']
                         first = dict(x=reference['xy'][0]-d0*tangent[1],

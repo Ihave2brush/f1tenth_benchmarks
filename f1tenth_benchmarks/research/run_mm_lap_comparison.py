@@ -44,7 +44,9 @@ class DomainGenerator:
             return dict(start=start, paths=reject_paths(plan['reason']), **{k: v for k, v in plan.items() if k != 'paths'})
         # Reconstruct the mathematical start independently, so make_plan's
         # pose gate checks the curve rather than a copied source x/y/yaw.
-        reference = geometry.reference(start['s'])
+        from .overtaking.reference_lookup import get_reference_lookup
+        lookup = get_reference_lookup(geometry, domain=self.domain)
+        reference = lookup.reference(start['s']) if lookup is not None else geometry.reference(start['s'])
         nx, ny = -reference['tangent'][1], reference['tangent'][0]
         first = dict(x=reference['xy'][0]+start['d']*nx,
             y=reference['xy'][1]+start['d']*ny,

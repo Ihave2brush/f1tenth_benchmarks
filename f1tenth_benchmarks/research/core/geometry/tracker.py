@@ -130,7 +130,12 @@ class FrenetTracker:
             displacement=point-np.asarray(previous['xy'])
             if np.linalg.norm(displacement)>self.options.max_speed_mps*dt+self.options.position_slack_m:
                 return self._reject('localization_jump')
-            ref=self.geometry.reference(previous['s_wrapped'])
+            lookup = None
+            cache = getattr(self.geometry, '_reference_lookup_cache', None)
+            if isinstance(cache, dict) and cache:
+                from ...overtaking.reference_lookup import get_reference_lookup
+                lookup = get_reference_lookup(self.geometry)
+            ref = lookup.reference(previous['s_wrapped']) if lookup is not None else self.geometry.reference(previous['s_wrapped'])
             if signed_speed is None:
                 predicted=float(np.dot(displacement,ref['tangent']))/previous['jacobian']
             else:

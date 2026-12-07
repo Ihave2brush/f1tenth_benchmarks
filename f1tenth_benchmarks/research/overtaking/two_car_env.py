@@ -17,11 +17,12 @@ from ..run_recorded_candidate_pp import OpenCandidatePP
 from f1tenth_benchmarks.utils.BasePlanner import load_parameter_file
 from .mm_bspline_repair import BudgetedDomainGenerator
 from .raceline_cruise import RacelineCruise, local_track_gap
+from .reference_lookup import get_reference_lookup
 from .session import SessionConfig, make_plan
 from .two_car_decision import OvertakingSelector
 
 
-def sample_candidate_xy(geometry, path, length_m, step_m=.02):
+def sample_candidate_xy(geometry, path, length_m, step_m=.02, *, reference_lookup=None, reference_cache=None):
     """Sample an analytic candidate, or use its recorded polyline."""
     if not np.isfinite([length_m, step_m]).all() or min(length_m, step_m) <= 0:
         raise ValueError('invalid candidate sampling settings')
@@ -31,9 +32,18 @@ def sample_candidate_xy(geometry, path, length_m, step_m=.02):
         origin = float(spec.get('source_s_origin', path.get('reference_s_origin', math.nan)))
         if not math.isfinite(origin) or spline.t[spline.k] > 0 or spline.t[-spline.k-1] < length_m:
             raise ValueError('invalid candidate spline domain')
-        distance = np.linspace(0., length_m, max(2, math.ceil(length_m / step_m)) + 1)
-        xy, tangent, _, _ = geometry.curve.sample(origin + distance)
-        normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+        cache_key = (origin, float(length_m), float(step_m)) if reference_cache is not None else None
+        cached = reference_cache.get(cache_key) if cache_key is not None else None
+        if cached is not None:
+            distance, xy, normal = cached
+        else:
+            distance = np.linspace(0., length_m, max(2, math.ceil(length_m / step_m)) + 1)
+            lookup = reference_lookup if reference_lookup is not None else get_reference_lookup(geometry)
+            sample_fn = lookup.sample if lookup is not None else geometry.curve.sample
+            xy, tangent, _, _ = sample_fn(origin + distance)
+            normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+            if cache_key is not None:
+                reference_cache[cache_key] = (distance, xy, normal)
         points = xy + spline(distance)[:, None] * normal
     else:
         points = np.array([[p['x'], p['y']] for p in path.get('points', [])], dtype=float)
@@ -53,11 +63,14 @@ def select_candidate_default(plan_event, ego_state, lead_state, preferred_order=
 
 
 class EgoCandidateController:
-    def __init__(self, geometry, config, vehicle, speed_linked_pp=None):
+    _supports_reference_cache = True
+
+    def __init__(self, geometry, config, vehicle, speed_linked_pp=None, reference_lookup=None):
         self.geometry = geometry
         self.config = config
         self.vehicle = vehicle
         self.speed_linked_pp = speed_linked_pp
+        self.reference_lookup = reference_lookup
 
     def lookahead(self, speed):
         if self.speed_linked_pp is None:
@@ -65,16 +78,19 @@ class EgoCandidateController:
         pp = self.speed_linked_pp
         return pp.tal_constant_lookahead + max(0., speed) * pp.tal_variable_lookahead / self.vehicle.max_speed
 
-    def pursuit(self, path):
-        xy = sample_candidate_xy(self.geometry, path, self.config.lookahead_m)
+    def pursuit(self, path, *, reference_cache=None):
+        xy = sample_candidate_xy(self.geometry, path, self.config.lookahead_m,
+                                 reference_lookup=self.reference_lookup,
+                                 reference_cache=reference_cache)
         return OpenCandidatePP(xy, self.config.speed_mps, self.config.pp_lookahead_m,
                                self.vehicle.wheelbase, self.vehicle.max_steer)
 
-    def plan(self, pose, path, target_speed=None):
-        if path is None:
+    def plan(self, pose, path, target_speed=None, *, pursuit=None):
+        if path is None and pursuit is None:
             return [0., 0.], dict(fallback_used=True, reason='no_selected_candidate')
         try:
-            action, diagnostic = self.pursuit(path).plan(np.asarray(pose, dtype=float))
+            controller = pursuit if pursuit is not None else self.pursuit(path)
+            action, diagnostic = controller.plan(np.asarray(pose, dtype=float))
         except ValueError as exc:
             return [0., 0.], dict(fallback_used=True, reason=str(exc))
         if target_speed is not None:
@@ -131,11 +147,13 @@ class TwoCarOvertakingEnv:
         if (not math.isclose(domain.metadata['margin_m'], self.config.safety_margin_m, abs_tol=1e-12)
                 or self.config.lookahead_m >= self.length):
             raise ValueError('incompatible planning margin or track length')
+        self.reference_lookup = get_reference_lookup(self.geometry, domain=domain)
         self.lead = CentrelinePurePursuit(track.control_path, lead_speed, self.config.pp_lookahead_m,
                                         self.vehicle.wheelbase, self.vehicle.max_steer)
         pp_settings = load_parameter_file('GlobalPurePursuit') if original_esp_control else None
         self.steer_ticks = self.sim.params.n_sim_steps if original_esp_control else self.sim.substeps
-        self.ego = EgoCandidateController(self.geometry, self.config, self.vehicle, pp_settings)
+        self.ego = EgoCandidateController(self.geometry, self.config, self.vehicle, pp_settings,
+                                          reference_lookup=self.reference_lookup)
         self.raceline = None
         self.raceline_candidates = raceline_candidates
         if raceline_path is not None:
@@ -176,7 +194,8 @@ class TwoCarOvertakingEnv:
                                             confirm_pass=original_esp_control, curve_speed_control=curve_speed_control,
                                             measured_bend_caps=measured_bend_caps, option_summary=option_summary,
                                             cost_policy=cost_policy, cost_domain=cost_context,
-                                            cost_source_context=cost_source_context)
+                                            cost_source_context=cost_source_context,
+                                            reference_lookup=self.reference_lookup)
                          if phase == 2 else selector)
         self.frame = None
         if option_summary is not None:
@@ -240,7 +259,7 @@ class TwoCarOvertakingEnv:
     def _step_with_steering_updates(self, path, target_speed, pursuit=None):
         actions = self.held_actions.copy()
         actions[:, 1] = [target_speed, self.lead.speed]
-        pp = self.ego.pursuit(path) if path is not None else pursuit
+        pp = pursuit if pursuit is not None else (self.ego.pursuit(path) if path is not None else None)
         if pp is None:
             actions[0] = [0., 0.]
         diagnostic = dict(fallback_used=pp is None)
@@ -276,7 +295,8 @@ class TwoCarOvertakingEnv:
             if policy != self.generator.target_policy:
                 self.generator.previous.clear()
                 self.generator.target_policy = policy
-        return make_plan(self.geometry, ego, self.config, self.control_step, generator=self.generator)
+        return make_plan(self.geometry, ego, self.config, self.control_step, generator=self.generator,
+                         occupancy_map=self.sim.map, reference_lookup=self.reference_lookup)
 
     def _finalize_cost_step(self, selection, started, selection_ready_s, *, control_valid=True):
         """Identical seconds-based boundaries for candidate and raceline steps."""
@@ -354,10 +374,16 @@ class TwoCarOvertakingEnv:
         target_speed = choice.get('target_speed_mps')
         if target_speed is not None and not 0. <= target_speed <= self.config.speed_mps:
             raise ValueError('selector returned an invalid speed')
+        reused_pp = None
+        if self.phase == 2 and path is not None:
+            cached_pp = getattr(self.selector, '_last_selected_pp', None)
+            if cached_pp is not None and cached_pp[0] == plan.get('plan_id') and cached_pp[1] == selected_id:
+                reused_pp = cached_pp[2]
         if self.original_esp_control:
-            observations, actions, diagnostic, updates = self._step_with_steering_updates(path, target_speed)
+            observations, actions, diagnostic, updates = self._step_with_steering_updates(
+                path, target_speed, pursuit=reused_pp)
         else:
-            ego_action, diagnostic = self.ego.plan(ego['pose'], path, target_speed)
+            ego_action, diagnostic = self.ego.plan(ego['pose'], path, target_speed, pursuit=reused_pp)
             actions = [ego_action, self.lead.plan(lead).tolist()]
             observations, _ = self.sim.step(actions)
         self.control_step += 1

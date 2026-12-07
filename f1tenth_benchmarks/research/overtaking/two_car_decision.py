@@ -6,15 +6,17 @@ from time import perf_counter
 import numpy as np
 
 from .native_option_summary_v1 import guard_option_summary
+from .reference_lookup import get_reference_lookup
 
 
 class CurveSpeedLimit:
     """Periodic speed ceiling that reserves braking distance before bends."""
 
-    def __init__(self, curve, cruise_speed, measured_bend_caps=()):
+    def __init__(self, curve, cruise_speed, measured_bend_caps=(), reference_lookup=None):
         self.length = curve.L
         self.s = np.linspace(0., curve.L, int(np.ceil(curve.L / .05)), endpoint=False)
-        self.curvature = np.abs(curve.sample(self.s)[3])
+        sample_fn = reference_lookup.sample if reference_lookup is not None else curve.sample
+        self.curvature = np.abs(sample_fn(self.s)[3])
         self.cruise_speed = cruise_speed
         self.lateral_accel_mps2 = 3.5
         self.braking_mps2 = 1.5
@@ -38,14 +40,17 @@ class OvertakingSelector:
     """Filter predicted wall and pair conflicts before ranking candidate/speed pairs."""
 
     def __init__(self, geometry, sim, controller, cruise_speed, steer_ticks, confirm_pass=False, curve_speed_control=False, measured_bend_caps=(), option_summary=None,
-                 cost_policy=None, cost_domain=None, cost_source_context=None):
+                 cost_policy=None, cost_domain=None, cost_source_context=None, reference_lookup=None):
         self.geometry = geometry
+        self.reference_lookup = reference_lookup if reference_lookup is not None else get_reference_lookup(geometry)
         self.sim = sim
         self.controller = controller
         self.cruise_speed = cruise_speed
         self.steer_ticks = steer_ticks
         self.confirm_pass = confirm_pass
-        self.speed_limit = CurveSpeedLimit(geometry.curve, cruise_speed, measured_bend_caps) if curve_speed_control else None
+        self.speed_limit = (CurveSpeedLimit(geometry.curve, cruise_speed, measured_bend_caps,
+                                            reference_lookup=self.reference_lookup)
+                            if curve_speed_control else None)
         self.body = sim.bodies[0]
         self.dt = sim.params.timestep
         self.sample_steps = max(1, round(.05 / self.dt))
@@ -75,6 +80,7 @@ class OvertakingSelector:
 
     def reset(self):
         self._cost_previous_execution = None
+        self._last_selected_pp = None
         self.held_steering = 0.
         self.side = None
         self.mode = 'cruise'
@@ -133,6 +139,7 @@ class OvertakingSelector:
     def try_raceline(self, raceline, ego, lead):
         """Approve the optimized reference with the usual time-aligned body checks."""
         started = perf_counter()
+        self._last_selected_pp = None
         gap = lead['delta_s_unwrapped_m']
         pp, ceiling = raceline.local_plan(ego['pose'], gap)
         times = np.arange(17) * self.sample_dt
@@ -173,7 +180,8 @@ class OvertakingSelector:
     def _predict_lead(self, state, times):
         frenet = state['frenet']
         rate = max(0., state['speed_mps'] * np.cos(frenet['e_psi']) / frenet['jacobian'])
-        xy, tangent, heading, _ = self.geometry.curve.sample(frenet['s_wrapped'] + rate * times)
+        sample_fn = self.reference_lookup.sample if self.reference_lookup is not None else self.geometry.curve.sample
+        xy, tangent, heading, _ = sample_fn(frenet['s_wrapped'] + rate * times)
         normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
         yaw = heading + frenet['e_psi'] * np.maximum(1. - times / .3, 0.)
         poses = np.column_stack((xy + frenet['d'] * normal, yaw))
@@ -241,6 +249,7 @@ class OvertakingSelector:
 
     def __call__(self, plan_event, ego, lead, *, pass_start_allowed=True, native_option_prefix=()):
         started = perf_counter()
+        self._last_selected_pp = None
         config = self.controller.config
         cruise_speed = self.cruise_speed if self.speed_limit is None else self.speed_limit.at(ego['frenet']['s_wrapped'])
         # An open PP path needs room beyond the last predicted ego position.
@@ -256,6 +265,9 @@ class OvertakingSelector:
         paths = {p['candidate_id']: p for p in plan_event['paths']}
         options = []
         controllers = {}
+        reference_cache = {}
+        use_ref_cache = (getattr(self.controller, '_supports_reference_cache', False)
+                         and 'pursuit' not in getattr(self.controller, '__dict__', {}))
         cost_enabled = self.cost_policy is not None
         if cost_enabled:
             if self._weighted is None:
@@ -286,7 +298,9 @@ class OvertakingSelector:
             else:
                 try:
                     if candidate_id not in controllers:
-                        controllers[candidate_id] = self.controller.pursuit(path)
+                        controllers[candidate_id] = (
+                            self.controller.pursuit(path, reference_cache=reference_cache)
+                            if use_ref_cache else self.controller.pursuit(path))
                     pp = controllers[candidate_id]
                 except ValueError as exc:
                     result.update(reason='invalid_tracking_path', static_reason=str(exc))
@@ -442,6 +456,10 @@ class OvertakingSelector:
         self.mode = mode
         cid = selected['candidate_id'] if selected else None
         speed = selected['target_speed_mps'] if selected else 0.
+        self._last_selected_pp = (
+            (plan_event.get('plan_id'), cid, controllers[cid])
+            if cid is not None and cid in controllers else None
+        )
         output = dict(selected_candidate_id=cid, selected_path=paths.get(cid), target_speed_mps=speed,
                     selection_reason=mode, costs=dict(options=options), decision=dict(
                         mode=mode, side=self.side, completed_passes=self.completed_passes,

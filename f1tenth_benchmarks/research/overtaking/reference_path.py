@@ -25,7 +25,8 @@ def reference_spline_valid(path, length):
         return False
 
 
-def check_reference_path(geometry, path, source_pose, length, max_lateral_error=None, max_heading_error=None):
+def check_reference_path(geometry, path, source_pose, length, max_lateral_error=None, max_heading_error=None, *,
+                         reference_lookup=None):
     if not reference_spline_valid(path, length) or path.get('geometry_id') != geometry.geometry_id:
         return dict(valid=False, reason='invalid_reference_path_contract')
     try:
@@ -35,7 +36,10 @@ def check_reference_path(geometry, path, source_pose, length, max_lateral_error=
         origin = float(path['reference_s_origin'])
         if geometry.distance_s(origin, projection['s_wrapped']) > 1e-6:
             return dict(valid=False, reason='reference_origin_mismatch')
-        reference = geometry.reference(origin)
+        if reference_lookup is None:
+            from .reference_lookup import get_reference_lookup
+            reference_lookup = get_reference_lookup(geometry)
+        reference = reference_lookup.reference(origin) if reference_lookup is not None else geometry.reference(origin)
         first = path['points'][0]
         position_error = math.hypot(first['x']-reference['xy'][0], first['y']-reference['xy'][1])
         heading_error = (first['yaw']-reference['psi']+math.pi) % (2*math.pi)-math.pi

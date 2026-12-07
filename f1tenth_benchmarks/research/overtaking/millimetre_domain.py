@@ -241,11 +241,22 @@ class MillimetreDomain:
         length = geometry.curve.L
         edges = np.r_[np.arange(0., length, step), length]
         sites = (edges[:-1]+edges[1:])*.5
-        xy, tangent, psi, kappa = geometry.curve.sample(sites)
-        normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
-        plus = geometry.curve.sample((sites+.001) % length)[3]
-        minus = geometry.curve.sample((sites-.001) % length)[3]
-        kp = (plus-minus)/.002
+        from .reference_lookup import _evaluate_curve_at_u, _seed_arc_lookup, is_standard_reference_curve
+        u_sites = None
+        if is_standard_reference_curve(geometry.curve):
+            arc_lookup = _seed_arc_lookup(geometry.curve, spacing=max(step, .05))
+            u_sites = arc_lookup.inverse_many(sites)
+            xy, tangent, psi, kappa = _evaluate_curve_at_u(geometry.curve, u_sites)
+            normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+            plus = arc_lookup.sample((sites+.001) % length)[3]
+            minus = arc_lookup.sample((sites-.001) % length)[3]
+            kp = (plus-minus)/.002
+        else:
+            xy, tangent, psi, kappa = geometry.curve.sample(sites)
+            normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+            plus = geometry.curve.sample((sites+.001) % length)[3]
+            minus = geometry.curve.sample((sites-.001) % length)[3]
+            kp = (plus-minus)/.002
         bound = curvature_upper_bound(geometry)
         left, right = [], []
         for i in range(len(sites)):
@@ -309,6 +320,8 @@ class MillimetreDomain:
                       kappa_prime=kp, lower=envelope_lo, upper=envelope_hi,
                       raw_lower=raw_lo, raw_upper=raw_hi, cell_lower=lo, cell_upper=hi,
                       packed_safe_cells=packed)
+        if u_sites is not None:
+            arrays['u_sites'] = u_sites
         metadata = dict(policy=POLICY, geometry_id=geometry.geometry_id,
             source_fingerprint=source_fingerprint(geometry), source_hashes=geometry.raster.source_hashes,
             step_m=step, d_step_m=step, length_m=length, rows=len(sites),
