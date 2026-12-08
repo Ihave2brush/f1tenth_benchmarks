@@ -102,7 +102,8 @@ def reject_paths(reason, status='rejected'):
             for i in range(1, 6)]
 
 
-def make_plan(geometry, state, config, plan_id, trigger='periodic', generator=None):
+def make_plan(geometry, state, config, plan_id, trigger='periodic', generator=None, *,
+              occupancy_map=None, reference_lookup=None, source_frenet=None):
     """Five slots even on invalid localization or whole-generator rejection."""
     generator = generator or generate_robust_paths
     has_raster = getattr(geometry, 'raster', None) is not None
@@ -137,7 +138,9 @@ def make_plan(geometry, state, config, plan_id, trigger='periodic', generator=No
                 query_mode=config.query_mode,
                 **({'validation_step_m': config.validation_step_m}
                    if config.validation_step_m is not None else {}),
-                **({'generation_mode': config.generation_mode} if config.generation_mode != 'optimized' else {}))
+                **({'generation_mode': config.generation_mode} if config.generation_mode != 'optimized' else {}),
+                **({'source_frenet': source_frenet}
+                   if source_frenet is not None and getattr(generator, '_supports_source_frenet', False) else {}))
         except ValueError as exc:
             event.update(status='rejected', reason=str(exc), paths=reject_paths(str(exc)))
         else:
@@ -161,7 +164,8 @@ def make_plan(geometry, state, config, plan_id, trigger='periodic', generator=No
                 if path_type == REFERENCE_PATH:
                     if path['sampled_valid']:
                         check = check_reference_path(geometry, path, state['pose'], config.lookahead_m,
-                            config.max_lateral_error_m, config.max_heading_error_rad)
+                            config.max_lateral_error_m, config.max_heading_error_rad,
+                            reference_lookup=reference_lookup, source_frenet=source_frenet)
                         path['reference_contract_check'] = check
                         if not check['valid']:
                             path.update(sampled_valid=False, status='rejected', reason=check['reason'])
@@ -179,7 +183,9 @@ def make_plan(geometry, state, config, plan_id, trigger='periodic', generator=No
                     path.update(sampled_valid=False, status='rejected', reason='start_pose_mismatch')
             if footprint_enabled is True or (footprint_enabled is None and has_raster):
                 from .footprint_validation import check_candidate_footprints
-                event['footprint_validation'] = check_candidate_footprints(geometry, result, state['pose'], config)
+                event['footprint_validation'] = check_candidate_footprints(
+                    geometry, result, state['pose'], config,
+                    occupancy_map=occupancy_map, reference_lookup=reference_lookup)
                 event['validation_scope'] = 'prior_geometry_gates_and_sampled_three_disc_poses'
             result['sampled_valid_count'] = sum(p['sampled_valid'] for p in paths)
             result['valid_ids'] = [p['candidate_id'] for p in paths if p['sampled_valid']]

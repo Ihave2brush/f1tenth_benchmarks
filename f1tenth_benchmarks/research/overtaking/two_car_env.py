@@ -1,5 +1,7 @@
 """Synchronous, LiDAR-free two-car candidate tracking and overtaking."""
 
+from contextlib import contextmanager
+import gc
 import math
 from time import perf_counter
 
@@ -17,11 +19,116 @@ from ..run_recorded_candidate_pp import OpenCandidatePP
 from f1tenth_benchmarks.utils.BasePlanner import load_parameter_file
 from .mm_bspline_repair import BudgetedDomainGenerator
 from .raceline_cruise import RacelineCruise, local_track_gap
+from .reference_lookup import get_reference_lookup
 from .session import SessionConfig, make_plan
 from .two_car_decision import OvertakingSelector
 
 
-def sample_candidate_xy(geometry, path, length_m, step_m=.02):
+def reclaim_startup_gc_garbage(*, freeze_survivors=False):
+    """Run a full CPython GC pass right after startup/Numba JIT warmup.
+
+    Why this is needed before entering a real-time control loop (2-part root cause):
+      1. Numba JIT cyclic leftovers (`gc.collect()`):
+         First-call Numba `@njit` compilation (vehicle dynamics, 3-disc occupancy,
+         fast rollout, DDA raycast, and B-spline PPoly kernels) leaves ~83,000+
+         cyclic compiler/IR temporary objects in CPython's GC heap. Reclaiming
+         them upfront avoids a mid-run ~85 ms collection.
+      2. Static startup heap traversal (`gc.freeze()` via `freeze_survivors=True`):
+         Even after `gc.collect()`, ~210,000 static module/Numba/SciPy/domain
+         objects remain tracked in Generation 2. Whenever long-lived buffers
+         grow (e.g., retaining 738 frames in a 3-lap replay) and cross CPython's
+         Gen-2 threshold (`long_lived_pending > long_lived_total / 4`), Gen-2
+         walks all ~210,000 static startup objects (~83 ms pause!) even to free
+         < 400 objects — observed at STEP 389 / 429 on `new` 3-lap and STEP 47
+         on `my_map` (where the pause also triggered a false 40 ms B-spline
+         repair timeout).
+      - Calling `gc.freeze()` moves surviving startup objects into CPython's
+        permanent generation so Gen-2 skips scanning them (cutting the 3-lap
+        recording worst pause from ~83 ms to ~13.7 ms with 0 steps > 40 ms,
+        and keeping online real-time loops at <= 0.1 ms GC overhead).
+      - Prefer `frozen_startup_gc()` when entering a scoped simulation loop so
+        `gc.unfreeze()` automatically restores normal GC tracking on exit.
+    """
+    started = perf_counter()
+    collected = gc.collect()
+    frozen_count = 0
+    if freeze_survivors and hasattr(gc, 'freeze'):
+        gc.freeze()
+        frozen_count = gc.get_freeze_count() if hasattr(gc, 'get_freeze_count') else 0
+    return dict(
+        collected=int(collected),
+        elapsed_ms=float((perf_counter() - started) * 1000.0),
+        frozen=bool(freeze_survivors and hasattr(gc, 'freeze')),
+        frozen_count=int(frozen_count),
+    )
+
+
+@contextmanager
+def frozen_startup_gc():
+    """Reclaim startup GC garbage and freeze static survivors for a timed loop.
+
+    On entry: runs `gc.collect()`, and if no process-global GC freeze is
+    already active (`gc.get_freeze_count() == 0`), calls `gc.freeze()` so
+    CPython Gen-2 GC does not spend ~83 ms re-scanning ~210k static
+    Numba/SciPy/domain startup objects during real-time control or multi-lap
+    replay recording.
+    On exit: calls `gc.unfreeze()` ONLY when this scope established the freeze,
+    preserving any pre-existing caller or outer nested GC freeze policy.
+    """
+    prior_frozen = gc.get_freeze_count() if hasattr(gc, 'get_freeze_count') else 0
+    established_freeze = (prior_frozen == 0)
+    stats = reclaim_startup_gc_garbage(freeze_survivors=established_freeze)
+    if not established_freeze:
+        stats['frozen'] = True
+        stats['frozen_count'] = int(prior_frozen)
+    stats['preserved_existing_freeze'] = not established_freeze
+    try:
+        yield stats
+    finally:
+        if established_freeze and stats['frozen'] and hasattr(gc, 'unfreeze'):
+            gc.unfreeze()
+
+
+def warmup_two_car_runtime(env_factory, *, steps=25, freeze_survivors=False):
+    """Compile all Numba hot-path kernels on a throwaway env, then reclaim JIT garbage.
+
+    Parameters
+    ----------
+    env_factory:
+        Zero-argument callable returning a fresh `TwoCarOvertakingEnv` instance.
+    steps:
+        Number of throwaway warmup steps to execute so dynamics, 3-disc wall
+        checks, rollout evaluation, and B-spline repair paths are JIT-compiled
+        before timed control begins.
+    freeze_survivors:
+        If True, call `gc.freeze()` after `gc.collect()` so static startup
+        objects are excluded from future Gen-2 GC traversals.
+    """
+    started = perf_counter()
+    executed = 0
+    if steps > 0:
+        warm_env = env_factory()
+        frame = warm_env.reset()
+        for _ in range(int(steps)):
+            if frame['terminal_reason'] is not None:
+                break
+            _, frame = warm_env.step()
+            executed += 1
+        # Drop all references to the throwaway warmup environment before
+        # running full GC so both warmup frames and Numba compiler cycles are
+        # reclaimed during startup instead of stalling a real-time control step.
+        del frame, warm_env
+    gc_stats = reclaim_startup_gc_garbage(freeze_survivors=freeze_survivors)
+    return dict(
+        warmup_steps=executed,
+        warmup_ms=float((perf_counter() - started) * 1000.0),
+        gc_collected=gc_stats['collected'],
+        gc_ms=gc_stats['elapsed_ms'],
+        gc_frozen=gc_stats['frozen'],
+    )
+
+
+def sample_candidate_xy(geometry, path, length_m, step_m=.02, *, reference_lookup=None, reference_cache=None):
     """Sample an analytic candidate, or use its recorded polyline."""
     if not np.isfinite([length_m, step_m]).all() or min(length_m, step_m) <= 0:
         raise ValueError('invalid candidate sampling settings')
@@ -31,9 +138,18 @@ def sample_candidate_xy(geometry, path, length_m, step_m=.02):
         origin = float(spec.get('source_s_origin', path.get('reference_s_origin', math.nan)))
         if not math.isfinite(origin) or spline.t[spline.k] > 0 or spline.t[-spline.k-1] < length_m:
             raise ValueError('invalid candidate spline domain')
-        distance = np.linspace(0., length_m, max(2, math.ceil(length_m / step_m)) + 1)
-        xy, tangent, _, _ = geometry.curve.sample(origin + distance)
-        normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+        cache_key = (origin, float(length_m), float(step_m)) if reference_cache is not None else None
+        cached = reference_cache.get(cache_key) if cache_key is not None else None
+        if cached is not None:
+            distance, xy, normal = cached
+        else:
+            distance = np.linspace(0., length_m, max(2, math.ceil(length_m / step_m)) + 1)
+            lookup = reference_lookup if reference_lookup is not None else get_reference_lookup(geometry)
+            sample_fn = lookup.sample if lookup is not None else geometry.curve.sample
+            xy, tangent, _, _ = sample_fn(origin + distance)
+            normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+            if cache_key is not None:
+                reference_cache[cache_key] = (distance, xy, normal)
         points = xy + spline(distance)[:, None] * normal
     else:
         points = np.array([[p['x'], p['y']] for p in path.get('points', [])], dtype=float)
@@ -53,11 +169,14 @@ def select_candidate_default(plan_event, ego_state, lead_state, preferred_order=
 
 
 class EgoCandidateController:
-    def __init__(self, geometry, config, vehicle, speed_linked_pp=None):
+    _supports_reference_cache = True
+
+    def __init__(self, geometry, config, vehicle, speed_linked_pp=None, reference_lookup=None):
         self.geometry = geometry
         self.config = config
         self.vehicle = vehicle
         self.speed_linked_pp = speed_linked_pp
+        self.reference_lookup = reference_lookup
 
     def lookahead(self, speed):
         if self.speed_linked_pp is None:
@@ -65,16 +184,19 @@ class EgoCandidateController:
         pp = self.speed_linked_pp
         return pp.tal_constant_lookahead + max(0., speed) * pp.tal_variable_lookahead / self.vehicle.max_speed
 
-    def pursuit(self, path):
-        xy = sample_candidate_xy(self.geometry, path, self.config.lookahead_m)
+    def pursuit(self, path, *, reference_cache=None):
+        xy = sample_candidate_xy(self.geometry, path, self.config.lookahead_m,
+                                 reference_lookup=self.reference_lookup,
+                                 reference_cache=reference_cache)
         return OpenCandidatePP(xy, self.config.speed_mps, self.config.pp_lookahead_m,
                                self.vehicle.wheelbase, self.vehicle.max_steer)
 
-    def plan(self, pose, path, target_speed=None):
-        if path is None:
+    def plan(self, pose, path, target_speed=None, *, pursuit=None):
+        if path is None and pursuit is None:
             return [0., 0.], dict(fallback_used=True, reason='no_selected_candidate')
         try:
-            action, diagnostic = self.pursuit(path).plan(np.asarray(pose, dtype=float))
+            controller = pursuit if pursuit is not None else self.pursuit(path)
+            action, diagnostic = controller.plan(np.asarray(pose, dtype=float))
         except ValueError as exc:
             return [0., 0.], dict(fallback_used=True, reason=str(exc))
         if target_speed is not None:
@@ -131,11 +253,13 @@ class TwoCarOvertakingEnv:
         if (not math.isclose(domain.metadata['margin_m'], self.config.safety_margin_m, abs_tol=1e-12)
                 or self.config.lookahead_m >= self.length):
             raise ValueError('incompatible planning margin or track length')
+        self.reference_lookup = get_reference_lookup(self.geometry, domain=domain)
         self.lead = CentrelinePurePursuit(track.control_path, lead_speed, self.config.pp_lookahead_m,
                                         self.vehicle.wheelbase, self.vehicle.max_steer)
         pp_settings = load_parameter_file('GlobalPurePursuit') if original_esp_control else None
         self.steer_ticks = self.sim.params.n_sim_steps if original_esp_control else self.sim.substeps
-        self.ego = EgoCandidateController(self.geometry, self.config, self.vehicle, pp_settings)
+        self.ego = EgoCandidateController(self.geometry, self.config, self.vehicle, pp_settings,
+                                          reference_lookup=self.reference_lookup)
         self.raceline = None
         self.raceline_candidates = raceline_candidates
         if raceline_path is not None:
@@ -176,7 +300,8 @@ class TwoCarOvertakingEnv:
                                             confirm_pass=original_esp_control, curve_speed_control=curve_speed_control,
                                             measured_bend_caps=measured_bend_caps, option_summary=option_summary,
                                             cost_policy=cost_policy, cost_domain=cost_context,
-                                            cost_source_context=cost_source_context)
+                                            cost_source_context=cost_source_context,
+                                            reference_lookup=self.reference_lookup)
                          if phase == 2 else selector)
         self.frame = None
         if option_summary is not None:
@@ -240,7 +365,7 @@ class TwoCarOvertakingEnv:
     def _step_with_steering_updates(self, path, target_speed, pursuit=None):
         actions = self.held_actions.copy()
         actions[:, 1] = [target_speed, self.lead.speed]
-        pp = self.ego.pursuit(path) if path is not None else pursuit
+        pp = pursuit if pursuit is not None else (self.ego.pursuit(path) if path is not None else None)
         if pp is None:
             actions[0] = [0., 0.]
         diagnostic = dict(fallback_used=pp is None)
@@ -276,7 +401,9 @@ class TwoCarOvertakingEnv:
             if policy != self.generator.target_policy:
                 self.generator.previous.clear()
                 self.generator.target_policy = policy
-        return make_plan(self.geometry, ego, self.config, self.control_step, generator=self.generator)
+        return make_plan(self.geometry, ego, self.config, self.control_step, generator=self.generator,
+                         occupancy_map=self.sim.map, reference_lookup=self.reference_lookup,
+                         source_frenet=ego.get('frenet'))
 
     def _finalize_cost_step(self, selection, started, selection_ready_s, *, control_valid=True):
         """Identical seconds-based boundaries for candidate and raceline steps."""
@@ -354,10 +481,16 @@ class TwoCarOvertakingEnv:
         target_speed = choice.get('target_speed_mps')
         if target_speed is not None and not 0. <= target_speed <= self.config.speed_mps:
             raise ValueError('selector returned an invalid speed')
+        reused_pp = None
+        if self.phase == 2 and path is not None:
+            cached_pp = getattr(self.selector, '_last_selected_pp', None)
+            if cached_pp is not None and cached_pp[0] == plan.get('plan_id') and cached_pp[1] == selected_id:
+                reused_pp = cached_pp[2]
         if self.original_esp_control:
-            observations, actions, diagnostic, updates = self._step_with_steering_updates(path, target_speed)
+            observations, actions, diagnostic, updates = self._step_with_steering_updates(
+                path, target_speed, pursuit=reused_pp)
         else:
-            ego_action, diagnostic = self.ego.plan(ego['pose'], path, target_speed)
+            ego_action, diagnostic = self.ego.plan(ego['pose'], path, target_speed, pursuit=reused_pp)
             actions = [ego_action, self.lead.plan(lead).tolist()]
             observations, _ = self.sim.step(actions)
         self.control_step += 1

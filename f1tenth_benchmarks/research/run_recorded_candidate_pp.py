@@ -26,11 +26,11 @@ from .core.geometry.map_raster import load_map
 
 class OpenCandidatePP:
     def __init__(self, points, speed, lookahead, wheelbase, max_steer):
-        self.path = np.asarray(points, float)
+        self.path = np.ascontiguousarray(points, dtype=np.float64)
         if self.path.ndim != 2 or self.path.shape[1] != 2 or len(self.path) < 3:
             raise ValueError('invalid open candidate')
-        self.diffs = np.diff(self.path, axis=0)
-        self.l2s = np.sum(self.diffs**2, axis=1)
+        self.diffs = np.ascontiguousarray(np.diff(self.path, axis=0), dtype=np.float64)
+        self.l2s = np.ascontiguousarray(np.sum(self.diffs**2, axis=1), dtype=np.float64)
         if not np.isfinite(self.path).all() or np.any(self.l2s < 1e-12):
             raise ValueError('nonfinite or degenerate candidate')
         if not np.isfinite([speed, lookahead, wheelbase, max_steer]).all() or min(speed, lookahead, wheelbase, max_steer) <= 0:
@@ -39,6 +39,11 @@ class OpenCandidatePP:
         self.wheelbase, self.max_steer = wheelbase, max_steer
 
     def nearest(self, xy):
+        from .overtaking.fast_rollout import nearest_on_path_numba
+        if nearest_on_path_numba is not None:
+            bx, by, dist, frac, idx = nearest_on_path_numba(
+                float(xy[0]), float(xy[1]), self.path, self.diffs, self.l2s)
+            return np.array([bx, by]), dist, frac, idx
         return nearest_point_on_trajectory_py2(xy, self.path, self.l2s, self.diffs)
 
     def plan(self, pose, lookahead=None):

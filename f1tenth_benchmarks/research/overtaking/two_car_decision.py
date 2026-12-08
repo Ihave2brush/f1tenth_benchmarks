@@ -6,15 +6,40 @@ from time import perf_counter
 import numpy as np
 
 from .native_option_summary_v1 import guard_option_summary
+from .reference_lookup import get_reference_lookup
+from .fast_rollout import (
+    ISSUE_LOOKAHEAD,
+    ISSUE_NAMES,
+    ISSUE_NONE,
+    rollout_kernel_numba,
+)
+from ..collision.discs import OccupancyMap, ThreeDiscBody
+from ..run_recorded_candidate_pp import OpenCandidatePP
+
+
+def _lead_centres_for_poses(body, poses):
+    """Vectorized three-disc centres for real ThreeDiscBody, fallback for test mocks."""
+    if isinstance(body, ThreeDiscBody) and 'centres' not in body.__dict__:
+        poses = np.asarray(poses, dtype=np.float64)
+        offsets = np.array([-body.length / 3.0, 0.0, body.length / 3.0], dtype=np.float64)
+        headings = np.column_stack((np.cos(poses[:, 2]), np.sin(poses[:, 2])))
+        return np.ascontiguousarray(
+            poses[:, None, :2] + offsets[None, :, None] * headings[:, None, :],
+            dtype=np.float64,
+        )
+    return [body.centres(pose) for pose in poses]
 
 
 class CurveSpeedLimit:
     """Periodic speed ceiling that reserves braking distance before bends."""
 
-    def __init__(self, curve, cruise_speed, measured_bend_caps=()):
+    def __init__(self, curve, cruise_speed, measured_bend_caps=(), reference_lookup=None):
         self.length = curve.L
         self.s = np.linspace(0., curve.L, int(np.ceil(curve.L / .05)), endpoint=False)
-        self.curvature = np.abs(curve.sample(self.s)[3])
+        sample_fn = reference_lookup.sample if reference_lookup is not None else curve.sample
+        self.curvature = np.abs(sample_fn(self.s)[3])
+        self._s_ext = np.r_[self.s[-1] - self.length, self.s, self.s[0] + self.length]
+        self._kappa_ext = np.r_[self.curvature[-1], self.curvature, self.curvature[0]]
         self.cruise_speed = cruise_speed
         self.lateral_accel_mps2 = 3.5
         self.braking_mps2 = 1.5
@@ -24,7 +49,7 @@ class CurveSpeedLimit:
 
     def at(self, s):
         sites = (s + self.distances) % self.length
-        kappa = np.interp(sites, self.s, self.curvature, period=self.length)
+        kappa = np.interp(sites, self._s_ext, self._kappa_ext)
         corner_speed_sq = self.lateral_accel_mps2 / np.maximum(kappa, 1e-6)
         for start, end, speed in self.measured_bend_caps:
             corner_speed_sq[(sites >= start) & (sites <= end)] = speed**2
@@ -38,14 +63,17 @@ class OvertakingSelector:
     """Filter predicted wall and pair conflicts before ranking candidate/speed pairs."""
 
     def __init__(self, geometry, sim, controller, cruise_speed, steer_ticks, confirm_pass=False, curve_speed_control=False, measured_bend_caps=(), option_summary=None,
-                 cost_policy=None, cost_domain=None, cost_source_context=None):
+                 cost_policy=None, cost_domain=None, cost_source_context=None, reference_lookup=None):
         self.geometry = geometry
+        self.reference_lookup = reference_lookup if reference_lookup is not None else get_reference_lookup(geometry)
         self.sim = sim
         self.controller = controller
         self.cruise_speed = cruise_speed
         self.steer_ticks = steer_ticks
         self.confirm_pass = confirm_pass
-        self.speed_limit = CurveSpeedLimit(geometry.curve, cruise_speed, measured_bend_caps) if curve_speed_control else None
+        self.speed_limit = (CurveSpeedLimit(geometry.curve, cruise_speed, measured_bend_caps,
+                                            reference_lookup=self.reference_lookup)
+                            if curve_speed_control else None)
         self.body = sim.bodies[0]
         self.dt = sim.params.timestep
         self.sample_steps = max(1, round(.05 / self.dt))
@@ -75,6 +103,7 @@ class OvertakingSelector:
 
     def reset(self):
         self._cost_previous_execution = None
+        self._last_selected_pp = None
         self.held_steering = 0.
         self.side = None
         self.mode = 'cruise'
@@ -133,11 +162,12 @@ class OvertakingSelector:
     def try_raceline(self, raceline, ego, lead):
         """Approve the optimized reference with the usual time-aligned body checks."""
         started = perf_counter()
+        self._last_selected_pp = None
         gap = lead['delta_s_unwrapped_m']
         pp, ceiling = raceline.local_plan(ego['pose'], gap)
         times = np.arange(17) * self.sample_dt
         poses, lead_rate = self._predict_lead(lead, times)
-        lead_centres = [self.body.centres(pose) for pose in poses]
+        lead_centres = _lead_centres_for_poses(self.body, poses)
         summary = self.option_summary
         group = summary.begin_group('raceline', times, poses, lead_rate) if summary is not None else None
         segment_m = np.sqrt(pp.l2s)
@@ -173,14 +203,140 @@ class OvertakingSelector:
     def _predict_lead(self, state, times):
         frenet = state['frenet']
         rate = max(0., state['speed_mps'] * np.cos(frenet['e_psi']) / frenet['jacobian'])
-        xy, tangent, heading, _ = self.geometry.curve.sample(frenet['s_wrapped'] + rate * times)
+        sample_fn = self.reference_lookup.sample if self.reference_lookup is not None else self.geometry.curve.sample
+        xy, tangent, heading, _ = sample_fn(frenet['s_wrapped'] + rate * times)
         normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
         yaw = heading + frenet['e_psi'] * np.maximum(1. - times / .3, 0.)
         poses = np.column_stack((xy + frenet['d'] * normal, yaw))
         poses[0] = state['pose']
         return poses, rate
 
+    def _can_use_numba_rollout(self, pp):
+        if rollout_kernel_numba is None:
+            return False
+        if not isinstance(self.body, ThreeDiscBody) or 'centres' in self.body.__dict__:
+            return False
+        if not isinstance(pp, OpenCandidatePP) or 'plan' in pp.__dict__ or 'nearest' in pp.__dict__:
+            return False
+        occ = getattr(self.sim, 'map', None)
+        if not isinstance(occ, OccupancyMap) or 'intersects' in occ.__dict__:
+            return False
+        if 'lookahead' in getattr(self.controller, '__dict__', {}):
+            return False
+        car = self.sim.cars[0]
+        if 'update_pose' in getattr(car, '__dict__', {}) or not hasattr(car, 'params'):
+            return False
+        buf_size = getattr(car, 'steer_buffer_size', 0)
+        steer_buf = getattr(car, 'steer_buffer', None)
+        if (buf_size < 1 or steer_buf is None or len(steer_buf) > buf_size
+                or getattr(car, 'integration_substeps', 0) < 1 or self.steer_ticks < 1):
+            return False
+        if not hasattr(self.controller, 'speed_linked_pp') or not hasattr(self.controller, 'config'):
+            return False
+        return True
+
     def _rollout(self, pp, speed, lead_centres, lead_rate, times, path_s=None):
+        if self._can_use_numba_rollout(pp):
+            car = self.sim.cars[0]
+            p = car.params
+            model_params = (
+                float(p['mu']), float(p['C_Sf']), float(p['C_Sr']),
+                float(p['lf']), float(p['lr']), float(p['h']),
+                float(p['m']), float(p['I']),
+                float(p['s_min']), float(p['s_max']),
+                float(p['sv_min']), float(p['sv_max']),
+                float(p['v_switch']), float(p['a_max']),
+                float(p['v_min']), float(p['v_max']),
+            )
+            if self.controller.speed_linked_pp is None:
+                la_const = float(self.controller.config.pp_lookahead_m)
+                la_slope = 0.0
+            else:
+                slpp = self.controller.speed_linked_pp
+                la_const = float(slpp.tal_constant_lookahead)
+                la_slope = float(slpp.tal_variable_lookahead) / float(self.controller.vehicle.max_speed)
+            lead_arr = np.ascontiguousarray(lead_centres, dtype=np.float64)
+            times_arr = np.ascontiguousarray(times, dtype=np.float64)
+            occ = self.sim.map
+            (
+                issue_code,
+                issue_t,
+                minimum,
+                checked_start_idx,
+                checked_end_idx,
+                checked_count,
+                term_code,
+                last_t,
+                first_frac,
+                first_idx,
+                final_frac,
+                final_idx,
+            ) = rollout_kernel_numba(
+                np.ascontiguousarray(car.state, dtype=np.float64),
+                np.ascontiguousarray(car.steer_buffer, dtype=np.float64),
+                int(car.steer_buffer_size),
+                float(self.held_steering),
+                float(speed),
+                pp.path,
+                pp.diffs,
+                pp.l2s,
+                float(pp.wheelbase),
+                float(pp.max_steer),
+                la_const,
+                la_slope,
+                lead_arr,
+                times_arr,
+                int(self.sample_steps),
+                int(self.sim.physics_tick),
+                int(self.steer_ticks),
+                float(car.time_step),
+                int(car.integration_substeps),
+                model_params,
+                float(p['sv_max']),
+                float(p['a_max']),
+                float(p['v_max']),
+                float(p['v_min']),
+                float(self.body.length),
+                float(self.body.radius),
+                float(self.pair_margin),
+                float(self.body.radius + self.wall_margin),
+                occ.occupied,
+                occ.origin,
+                occ.rotation,
+                float(occ.resolution),
+            )
+            summary = self.option_summary
+            if summary is not None:
+                checked_start = float(times_arr[checked_start_idx]) if checked_start_idx >= 0 else None
+                checked_end = float(times_arr[checked_end_idx]) if checked_end_idx >= 0 else None
+                termination = 'lookahead_unavailable' if term_code == ISSUE_LOOKAHEAD else 'horizon_reached'
+                summary.complete_rollout(
+                    pp,
+                    checked_start_s=checked_start,
+                    checked_end_s=checked_end,
+                    checked_sample_count=int(checked_count),
+                    requested_count=len(times_arr),
+                    termination_reason=termination,
+                    polyline_length_m=float(path_s[-1]) if path_s is not None else None,
+                )
+            if path_s is None:
+                s_per_segment = self.controller.config.lookahead_m / (len(pp.path) - 1)
+                advance = ((final_frac + final_idx) - (first_frac + first_idx)) * s_per_segment
+            else:
+                advance = (
+                    (path_s[final_idx] + final_frac * (path_s[final_idx + 1] - path_s[final_idx]))
+                    - (path_s[first_idx] + first_frac * (path_s[first_idx + 1] - path_s[first_idx]))
+                )
+            relative_progress = advance - lead_rate * float(last_t)
+            return dict(
+                safe=issue_code == ISSUE_NONE,
+                reason=ISSUE_NAMES[int(issue_code)],
+                first_rejection_s=float(issue_t) if issue_code != ISSUE_NONE else None,
+                min_pair_clearance_m=float(minimum),
+                relative_s_progress_m=float(relative_progress),
+            )
+
+        # Pure-Python fallback for mock controllers/maps or non-Numba environments.
         # Copy simulator state and steering delay without reseeding or advancing the real car.
         car = copy(self.sim.cars[0])
         car.state = car.state.copy()
@@ -241,6 +397,7 @@ class OvertakingSelector:
 
     def __call__(self, plan_event, ego, lead, *, pass_start_allowed=True, native_option_prefix=()):
         started = perf_counter()
+        self._last_selected_pp = None
         config = self.controller.config
         cruise_speed = self.cruise_speed if self.speed_limit is None else self.speed_limit.at(ego['frenet']['s_wrapped'])
         # An open PP path needs room beyond the last predicted ego position.
@@ -250,12 +407,15 @@ class OvertakingSelector:
         horizon = min(self.max_horizon, usable_path / max_speed)
         times = np.arange(max(1, int(horizon / self.sample_dt)) + 1) * self.sample_dt
         poses, lead_rate = self._predict_lead(lead, times)
-        lead_centres = [self.body.centres(pose) for pose in poses]
+        lead_centres = _lead_centres_for_poses(self.body, poses)
         summary = self.option_summary
         group = summary.begin_group('candidates', times, poses, lead_rate) if summary is not None else None
         paths = {p['candidate_id']: p for p in plan_event['paths']}
         options = []
         controllers = {}
+        reference_cache = {}
+        use_ref_cache = (getattr(self.controller, '_supports_reference_cache', False)
+                         and 'pursuit' not in getattr(self.controller, '__dict__', {}))
         cost_enabled = self.cost_policy is not None
         if cost_enabled:
             if self._weighted is None:
@@ -286,7 +446,9 @@ class OvertakingSelector:
             else:
                 try:
                     if candidate_id not in controllers:
-                        controllers[candidate_id] = self.controller.pursuit(path)
+                        controllers[candidate_id] = (
+                            self.controller.pursuit(path, reference_cache=reference_cache)
+                            if use_ref_cache else self.controller.pursuit(path))
                     pp = controllers[candidate_id]
                 except ValueError as exc:
                     result.update(reason='invalid_tracking_path', static_reason=str(exc))
@@ -442,6 +604,10 @@ class OvertakingSelector:
         self.mode = mode
         cid = selected['candidate_id'] if selected else None
         speed = selected['target_speed_mps'] if selected else 0.
+        self._last_selected_pp = (
+            (plan_event.get('plan_id'), cid, controllers[cid])
+            if cid is not None and cid in controllers else None
+        )
         output = dict(selected_candidate_id=cid, selected_path=paths.get(cid), target_speed_mps=speed,
                     selection_reason=mode, costs=dict(options=options), decision=dict(
                         mode=mode, side=self.side, completed_passes=self.completed_passes,
