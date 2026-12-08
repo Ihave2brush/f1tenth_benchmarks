@@ -235,17 +235,22 @@ class RequestValidator:
         if not np.isfinite(coefficients).all():
             return dict(valid=False, reason='nonfinite_coefficients', refinement_distances_m=[])
         pp = PPoly.from_spline(spline)
-        if _eval_ppoly_012_numba is not None:
+        use_ppoly_numba = (_eval_ppoly_012_numba is not None and _eval_ppoly_val_numba is not None)
+        if use_ppoly_numba:
             nz = np.diff(pp.x) > 0.0
-            pp_c = np.ascontiguousarray(pp.c[:, nz], dtype=np.float64)
-            pp_x = np.ascontiguousarray(np.r_[pp.x[:-1][nz], pp.x[-1]], dtype=np.float64)
+            if nz.any():
+                pp_c = np.ascontiguousarray(pp.c[:, nz], dtype=np.float64)
+                pp_x = np.ascontiguousarray(np.r_[pp.x[:-1][nz], pp.x[-1]], dtype=np.float64)
+            else:
+                use_ppoly_numba = False
+        if use_ppoly_numba:
             d_end, p_end, _ = _eval_ppoly_012_numba(pp_c, pp_x, np.array([0., self.length], dtype=np.float64))
             endpoint = np.array([d_end[0], p_end[0], d_end[1], p_end[1]])
         else:
             endpoint = np.array([spline(0.), spline(0., nu=1), spline(self.length), spline(self.length, nu=1)])
         expected = np.array([self.start['d'], self.start['d_prime'], target, 0.])
         endpoint_error = float(np.max(abs(endpoint-expected)))
-        if _eval_ppoly_val_numba is not None:
+        if use_ppoly_numba:
             d_edges = _eval_ppoly_val_numba(pp_c, pp_x, np.ascontiguousarray(self.edges, dtype=np.float64))
         else:
             d_edges = spline(self.edges)
@@ -256,12 +261,12 @@ class RequestValidator:
             roots = np.sort(roots)
             indices = np.clip(np.searchsorted(self.edges, roots, side='right')-1, 0, len(low)-1)
             r_vals = (_eval_ppoly_val_numba(pp_c, pp_x, np.ascontiguousarray(roots, dtype=np.float64))
-                      if _eval_ppoly_val_numba is not None else spline(roots))
+                      if use_ppoly_numba else spline(roots))
             np.minimum.at(low, indices, r_vals)
             np.maximum.at(high, indices, r_vals)
         slack = np.minimum(low-self.lower, self.upper-high)
         guard()
-        if _eval_ppoly_012_numba is not None:
+        if use_ppoly_numba:
             d, p, q = _eval_ppoly_012_numba(pp_c, pp_x, np.ascontiguousarray(self.sites, dtype=np.float64))
         else:
             d, p, q = [spline(self.sites, nu=i) for i in range(3)]

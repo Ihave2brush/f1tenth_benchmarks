@@ -396,6 +396,12 @@ def test_runner_defaults_nonzero_warmup_steps_and_validates(monkeypatch, tmp_pat
     with pytest.raises(ValueError, match='warmup_steps'):
         runner.run(tmp_path / 'bad', map_name='new', warmup_steps=-1)
 
+    monkeypatch.setattr(sys, 'argv', ['runner', '--output', 'unused', '--warmup-steps', '-1'])
+    with pytest.raises(SystemExit) as err:
+        runner.main()
+    assert err.value.code == 2
+    capsys.readouterr()
+
     captured = {}
     monkeypatch.setattr(runner, 'run', lambda **kw: captured.update(kw) or {})
     monkeypatch.setattr(sys, 'argv', ['runner', '--output', 'unused', '--map', 'new'])
@@ -404,10 +410,50 @@ def test_runner_defaults_nonzero_warmup_steps_and_validates(monkeypatch, tmp_pat
     assert captured['warmup_steps'] == 3
 
 
-def test_mm_bspline_repair_warms_numba_outside_budget():
-    """Verify _warmup_numba_kernels runs idempotently before repair deadline starts."""
+def test_mm_bspline_repair_warms_numba_outside_budget(monkeypatch):
+    """Verify _warmup_numba_kernels runs idempotently and fallback stays safe if partially disabled."""
+    from scipy.interpolate import BSpline
     from f1tenth_benchmarks.research.overtaking import mm_bspline_repair as repair
+    from f1tenth_benchmarks.research.overtaking.millimetre_domain import MillimetreDomain
 
     repair._warmup_numba_kernels()
     if repair._njit is not None:
         assert repair._NUMBA_WARMED_UP is True
+
+    # Verify RequestValidator.check does not crash with UnboundLocalError if only one kernel is disabled.
+    edges = np.linspace(0.0, 10.0, 101)
+    sites = (edges[:-1] + edges[1:]) * 0.5
+    domain = MillimetreDomain(
+        dict(sites=sites, kappa=np.zeros_like(sites), lower=np.full_like(sites, -0.5), upper=np.full_like(sites, 0.5)),
+        dict(step_m=0.1, length_m=10.0),
+    )
+    # Dynamically attaching 'edges' later must work via segment_grid refresh.
+    domain.arrays['edges'] = edges
+    validator = repair.RequestValidator(domain, dict(s=0.5, d=0.0, d_prime=0.0), 3.0, 1.0, 1.5, lambda: None)
+    basis = repair._basis(3.0, 8)
+    spline = BSpline(basis.t, np.zeros(8), basis.k)
+    monkeypatch.setattr(repair, '_eval_ppoly_012_numba', None)
+    checked = validator.check(spline, 0.0, lambda: None)
+    assert checked['valid'] is True
+
+
+def test_numba_rollout_guards_invalid_steer_buffer():
+    """Verify _can_use_numba_rollout falls back when steer_buffer exceeds steer_buffer_size."""
+    from types import SimpleNamespace as NS
+    from f1tenth_benchmarks.research.collision.discs import OccupancyMap, ThreeDiscBody
+    from f1tenth_benchmarks.research.overtaking.two_car_decision import OvertakingSelector
+    from f1tenth_benchmarks.research.run_recorded_candidate_pp import OpenCandidatePP
+
+    sel = object.__new__(OvertakingSelector)
+    sel.body = ThreeDiscBody(0.51, 0.27)
+    sel.steer_ticks = 1
+    sel.controller = NS(speed_linked_pp=None, config=NS(pp_lookahead_m=0.3))
+    occ = OccupancyMap(np.zeros((10, 10), dtype=bool), 0.1, [0.0, 0.0, 0.0])
+    pp = OpenCandidatePP(np.array([[0.0, 0.0], [0.5, 0.0], [1.0, 0.0]]), 1.0, 0.3, 0.33, 0.4)
+    car = NS(params={}, steer_buffer_size=2, steer_buffer=np.zeros(3), integration_substeps=1)
+    sel.sim = NS(map=occ, cars=[car])
+    assert sel._can_use_numba_rollout(pp) is False
+    car.steer_buffer = np.zeros(2)
+    assert sel._can_use_numba_rollout(pp) is True
+    car.steer_buffer_size = 0
+    assert sel._can_use_numba_rollout(pp) is False

@@ -226,6 +226,11 @@ class OvertakingSelector:
         car = self.sim.cars[0]
         if 'update_pose' in getattr(car, '__dict__', {}) or not hasattr(car, 'params'):
             return False
+        buf_size = getattr(car, 'steer_buffer_size', 0)
+        steer_buf = getattr(car, 'steer_buffer', None)
+        if (buf_size < 1 or steer_buf is None or len(steer_buf) > buf_size
+                or getattr(car, 'integration_substeps', 0) < 1 or self.steer_ticks < 1):
+            return False
         if not hasattr(self.controller, 'speed_linked_pp') or not hasattr(self.controller, 'config'):
             return False
         return True

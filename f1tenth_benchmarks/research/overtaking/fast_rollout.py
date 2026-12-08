@@ -74,6 +74,8 @@ if _njit is not None and _points_intersect_occupied_numba is not None:
             vx = path[i + 1, 0] + 1e-6 - sx
             vy = path[i + 1, 1] + 1e-6 - sy
             a = vx * vx + vy * vy
+            if a == 0.0:
+                continue
             b = 2.0 * (vx * (sx - px) + vy * (sy - py))
             c = sx * sx + sy * sy + px * px + py * py - 2.0 * (sx * px + sy * py) - r2
             disc = b * b - 4.0 * a * c

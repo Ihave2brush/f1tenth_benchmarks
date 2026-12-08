@@ -373,6 +373,8 @@ def main():
     parser.add_argument('--warmup-steps', type=int, default=3,
                         help='throwaway JIT warmup steps + post-warmup GC cleanup before timed loop (0 to disable)')
     args = vars(parser.parse_args())
+    if args['warmup_steps'] < 0:
+        parser.error('warmup_steps must be a non-negative integer')
     try:
         _weighted_policy(args['cost_selector'],args['phase'],
             tuple(args['cost_weight_'+name]for name in ('length','risk','progress')),

@@ -235,9 +235,11 @@ class MillimetreDomain:
         self.arrays, self.metadata = arrays, metadata
         self.step = float(metadata['step_m'])
         self.length = float(metadata['length_m'])
+        self._edges_ref = None
         self._edges_ext = None
         if 'edges' in arrays:
-            edges = np.asarray(arrays['edges'], dtype=float)
+            self._edges_ref = arrays['edges']
+            edges = np.asarray(self._edges_ref, dtype=float)
             self._edges_ext = np.r_[edges, edges[1:] + self.length]
 
     @classmethod
@@ -433,6 +435,11 @@ class MillimetreDomain:
         if not 0 < length < self.length:
             raise ValueError('horizon must be positive and shorter than lap')
         start = float(s0 % self.length)
+        edges_raw = self.arrays['edges']
+        if self._edges_ext is None or edges_raw is not self._edges_ref:
+            edges = np.asarray(edges_raw, dtype=float)
+            self._edges_ref = edges_raw
+            self._edges_ext = np.r_[edges, edges[1:] + self.length]
         i0 = int(np.searchsorted(self._edges_ext, start, side='right'))
         i1 = int(np.searchsorted(self._edges_ext, start+length, side='left'))
         selected = self._edges_ext[i0:i1]
