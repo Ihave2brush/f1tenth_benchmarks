@@ -26,20 +26,18 @@ def reference_spline_valid(path, length):
 
 
 def _matching_static_frenet(geometry, source_frenet, source_pose):
-    """Return a reusable tracker Frenet result only on an exact static pose match.
+    """Return a reusable tracker Frenet result only when it matches static `to_frenet`.
 
     `FrenetTracker.update` emits `selection_mode` in {'global_initialization',
     'continuity'} and sets `static_projection_matches=True` when and only when
     the accepted projection is mathematically identical to a fresh static
-    `geometry.to_frenet(source_pose[:2], yaw=source_pose[2])` call (same
-    closest candidate, no static ambiguity). Legacy callers providing an
-    explicit `selection_mode == 'static'` marker are also accepted.
+    `geometry.to_frenet(source_pose[:2], yaw=source_pose[2])` call (closest
+    candidate with no static ambiguity).
     """
-    is_static_equivalent = (
-        source_frenet.get('selection_mode') == 'static'
-        or source_frenet.get('static_projection_matches') is True
-    ) if isinstance(source_frenet, dict) else False
-    if (not is_static_equivalent or source_frenet.get('valid') is not True
+    if (not isinstance(source_frenet, dict)
+            or source_frenet.get('valid') is not True
+            or source_frenet.get('selection_mode') not in ('global_initialization', 'continuity')
+            or source_frenet.get('static_projection_matches') is not True
             or source_frenet.get('geometry_id') != getattr(geometry, 'geometry_id', None)
             or 'to_frenet' in getattr(geometry, '__dict__', {})):
         return None

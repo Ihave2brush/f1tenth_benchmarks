@@ -67,17 +67,25 @@ def reclaim_startup_gc_garbage(*, freeze_survivors=False):
 def frozen_startup_gc():
     """Reclaim startup GC garbage and freeze static survivors for a timed loop.
 
-    On entry: runs `gc.collect()` + `gc.freeze()` so CPython Gen-2 GC does not
-    spend ~83 ms re-scanning ~210k static Numba/SciPy/domain startup objects
-    during real-time control or multi-lap replay recording.
-    On exit: calls `gc.unfreeze()` so subsequent code (or unit tests sharing the
-    same interpreter) keeps normal CPython GC tracking.
+    On entry: runs `gc.collect()`, and if no process-global GC freeze is
+    already active (`gc.get_freeze_count() == 0`), calls `gc.freeze()` so
+    CPython Gen-2 GC does not spend ~83 ms re-scanning ~210k static
+    Numba/SciPy/domain startup objects during real-time control or multi-lap
+    replay recording.
+    On exit: calls `gc.unfreeze()` ONLY when this scope established the freeze,
+    preserving any pre-existing caller or outer nested GC freeze policy.
     """
-    stats = reclaim_startup_gc_garbage(freeze_survivors=True)
+    prior_frozen = gc.get_freeze_count() if hasattr(gc, 'get_freeze_count') else 0
+    established_freeze = (prior_frozen == 0)
+    stats = reclaim_startup_gc_garbage(freeze_survivors=established_freeze)
+    if not established_freeze:
+        stats['frozen'] = True
+        stats['frozen_count'] = int(prior_frozen)
+    stats['preserved_existing_freeze'] = not established_freeze
     try:
         yield stats
     finally:
-        if stats['frozen'] and hasattr(gc, 'unfreeze'):
+        if established_freeze and stats['frozen'] and hasattr(gc, 'unfreeze'):
             gc.unfreeze()
 
 

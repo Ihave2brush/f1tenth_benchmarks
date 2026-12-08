@@ -293,11 +293,34 @@ def test_reclaim_startup_gc_garbage_and_warmup_runtime():
     assert stats['elapsed_ms'] >= 0.0
     assert stats['frozen'] is False
 
-    # Verify frozen_startup_gc freezes static objects on enter and unfreezes on exit.
-    with frozen_startup_gc() as fstats:
-        assert fstats['frozen'] is True
-        assert fstats['frozen_count'] > 0
-        assert gc.get_freeze_count() > 0
+    # Verify frozen_startup_gc freezes static objects on enter and unfreezes on exit,
+    # while preserving any pre-existing or outer nested process-global GC freeze.
+    assert gc.get_freeze_count() == 0
+    with frozen_startup_gc() as outer:
+        assert outer['frozen'] is True
+        assert outer['preserved_existing_freeze'] is False
+        assert outer['frozen_count'] > 0
+        outer_count = gc.get_freeze_count()
+        assert outer_count > 0
+        with frozen_startup_gc() as inner:
+            assert inner['frozen'] is True
+            assert inner['preserved_existing_freeze'] is True
+            assert inner['frozen_count'] == outer_count
+        # Exiting nested scope must NOT unfreeze outer's freeze.
+        assert gc.get_freeze_count() == outer_count
+    assert gc.get_freeze_count() == 0
+
+    # Verify a caller's pre-existing gc.freeze() survives frozen_startup_gc() intact.
+    gc.freeze()
+    try:
+        pre_count = gc.get_freeze_count()
+        assert pre_count > 0
+        with frozen_startup_gc() as nested:
+            assert nested['preserved_existing_freeze'] is True
+            assert nested['frozen_count'] == pre_count
+        assert gc.get_freeze_count() == pre_count
+    finally:
+        gc.unfreeze()
     assert gc.get_freeze_count() == 0
 
     # Verify warmup_two_car_runtime executes requested steps and stops on terminal_reason.
