@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>F1TENTH Real-Time Overtaking — Interactive Replay</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232563eb'/%3E%3Cpath d='M7 21 L14 11 L25 11' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='11' r='3' fill='%2310b981'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1 id="pageTitle">F1TENTH Real-Time Frenet Overtaking</h1>
+        <p id="pageSub" class="subtitle">Interactive replay from verified 10 Hz simulator runs (engine <code>9b24294</code>, 5 mm / 1 mm offline domains, three-disc collision checking).</p>
+      </div>
+      <nav class="nav-links" aria-label="Links">
+        <a id="linkRepo" href="https://github.com/Ihave2brush/f1tenth_benchmarks" target="_blank" rel="noopener">GitHub</a>
+        <span class="sep">·</span>
+        <a id="linkRos2" href="https://github.com/weiks-solab/f1tenth" target="_blank" rel="noopener">ROS 2 vehicle repo</a>
+        <span class="sep">·</span>
+        <button id="langToggle" type="button" class="lang-btn">繁體中文</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="scenario-bar" aria-label="Scenarios">
+      <div id="scenarioTabs" class="tabs" role="tablist"></div>
+    </section>
+
+    <section class="scenario-header">
+      <div>
+        <h2 id="scenarioTitle"></h2>
+        <p id="scenarioSummary" class="scenario-summary"></p>
+      </div>
+      <div id="scenarioStats" class="stat-strip"></div>
+    </section>
+
+    <section class="workspace">
+      <div class="map-column">
+        <div class="canvas-card">
+          <div class="canvas-toolbar">
+            <div class="toolbar-group">
+              <button id="btnPlay" type="button" class="ctrl-btn primary">Play</button>
+              <button id="btnReset" type="button" class="ctrl-btn">Reset</button>
+              <div class="speed-group" role="group" aria-label="Playback speed">
+                <button type="button" class="speed-btn" data-speed="0.25">0.25x</button>
+                <button type="button" class="speed-btn" data-speed="0.5">0.5x</button>
+                <button type="button" class="speed-btn active" data-speed="1">1x</button>
+                <button type="button" class="speed-btn" data-speed="2">2x</button>
+              </div>
+            </div>
+            <div class="toolbar-group">
+              <div class="speed-group" role="group" aria-label="Camera mode">
+                <button id="camFollow" type="button" class="cam-btn active" data-cam="follow">Follow</button>
+                <button id="camOverview" type="button" class="cam-btn" data-cam="overview">Overview</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="trackCanvas"></canvas>
+            <div id="modeBadge" class="mode-badge">CRUISE</div>
+          </div>
+
+          <div class="scrubber-row">
+            <input id="scrubber" type="range" min="0" max="1" value="0" step="1" aria-label="Timeline scrubber" />
+            <span id="timeReadout" class="time-readout">0.0 s / 0.0 s</span>
+          </div>
+
+          <div class="layer-row">
+            <label><input type="checkbox" id="chkCands" checked /> <span id="lblCands">5 candidates (C1-C5)</span></label>
+            <label><input type="checkbox" id="chkDiscs" checked /> <span id="lblDiscs">3-disc envelopes</span></label>
+            <label><input type="checkbox" id="chkCorridor" checked /> <span id="lblCorridor">Safe corridor</span></label>
+            <label><input type="checkbox" id="chkPred" checked /> <span id="lblPred">Lead rollout</span></label>
+          </div>
+        </div>
+
+        <div id="liveHud" class="hud-grid"></div>
+
+        <div class="legend-bar" id="legendBar"></div>
+      </div>
+
+      <aside class="charts-column">
+        <div class="chart-card">
+          <div class="chart-head">
+            <span id="chartTitleSpeed">Speed (m/s)</span>
+            <span id="chartValSpeed" class="chart-val"></span>
+          </div>
+          <canvas id="chartSpeed" class="chart-canvas"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span id="chartTitleClr">3-Disc Inter-Car Clearance (cm)</span>
+            <span id="chartValClr" class="chart-val"></span>
+          </div>
+          <canvas id="chartClr" class="chart-canvas"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span id="chartTitleLat">Lateral Offset d (m) &amp; Mode</span>
+            <span id="chartValLat" class="chart-val"></span>
+          </div>
+          <canvas id="chartLat" class="chart-canvas"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span id="chartTitleTime">Step Latency (ms · 10 Hz = 100 ms)</span>
+            <span id="chartValTime" class="chart-val"></span>
+          </div>
+          <canvas id="chartTime" class="chart-canvas"></canvas>
+        </div>
+      </aside>
+    </section>
+
+    <footer class="footer">
+      <p id="footerNote">Click or drag any chart to seek. Keyboard: Space play/pause, Left/Right step frame, R reset. Wheel zoom and drag pan work in Overview or Follow mode.</p>
+    </footer>
+  </main>
+
+  <script src="replay-data.js"></script>
+  <script src="replay.js"></script>
+</body>
+</html>

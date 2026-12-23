@@ -7,7 +7,16 @@
 
 ## 環境與測試
 
-使用 Python 3.9；建議在自己的 virtualenv 內安裝：
+### Docker（推薦，與 CI 完全一致）
+
+```bash
+docker build -t f1tenth-research:py39 .
+bash tests/run_research_tests.sh
+```
+
+`tests/run_research_tests.sh` 會自動以 `--user "$(id -u):$(id -g)"` 與唯讀掛載（`:ro`）啟動容器執行完整回歸測試（1,052 項）。
+
+### 本機 Python 3.9 virtualenv
 
 ```bash
 git submodule update --init --recursive
@@ -19,8 +28,7 @@ pytest -p no:cacheprovider
 ```
 
 helper 採一般安裝，避免 editable namespace 衝突。本機不需要 ROS2。
-既有 `f1tenth-sim:full` 映像可執行 `bash tests/run_research_tests.sh`；
-腳本使用暫存 venv 安裝依賴並唯讀掛載專案，需要 Docker 與下載依賴的網路。
+若未建置 `f1tenth-research:py39` 但本機已有既有 `f1tenth-sim:full` 映像，`bash tests/run_research_tests.sh` 會自動回退使用該映像。
 預設回歸不包含歷史 local_archive 與全量五圈重播。
 
 ## 連續圈與速度配置
@@ -299,11 +307,11 @@ python -B -m f1tenth_benchmarks.research.run_mm_bspline_comparison \
 目前車體參數為寬 27 cm、長 51 cm、軸距 33 cm、轉角上限 29.5°；舊 20 cm 車寬的安全域不可混用。新參數比較與完成進度見 [重驗報告](CHANGELOG.md)。
 
 
-## my_map／ESP 實驗回放（8768）
+## 線上與本機實驗回放
 
-本機 8768 預設開啟 [ESP 完整測試](http://127.0.0.1:8768/#esp_complete_test)。兩圖的單車 40 ms 對照和 20 ms GIF 都在歷史基準。
+最新 5 組 `9b24294` 雙車複雜場景互動回放已發布於線上 GitHub Pages（`https://ihave2brush.github.io/f1tenth_benchmarks/?lang=zh-TW`），原始靜態檔即位於本倉庫 `docs/`。
 
-歷史 my_map 20 ms GIF 位於 `/data/f1tenth/sites/my-map-lab-20261029/dist/my_map_20ms.gif`，也可由網頁下載。網頁由 `f1tenth-my-map-lab` 容器持續提供；匯出器為 `research.export_mm_dashboard`，播放及來源一致性檢查位於 `/data/f1tenth/sites/my-map-lab-20261029/check.mjs`。
+早期單車 40 ms 對照與 20 ms 歷史基準則可用 `research.export_mm_dashboard` 匯出至自訂目錄後以 `python3 -m http.server --bind 127.0.0.1` 檢視。
 
 
 ESP 單組跨圖驗證可沿用同一入口與規劃器，明確指定地圖並建立新的安全域：
@@ -346,14 +354,7 @@ python -B -m f1tenth_benchmarks.research.run_aligned_warm_start \
 
 兩個工具目前固定讀取 `cpu_baseline`／`warm start` 程式中列出的 2026-10-30 原始 session 和對應安全域；只 clone Git 後不能直接重跑，需取得相同原始資料，或修改研究入口的來源路徑使其指向新錄製資料，並記錄新的輸入 hash。原因分析工具也固定讀取既有 warm start 批次，見 CHANGELOG 第 11～13 節。它們都是固定車況的規劃量測，沒有重新跑車、ROS2 節點或 Jetson。
 
-8768 使用獨立 Git repository `/data/f1tenth/sites/my-map-lab-20261029`，在該目錄執行：
-
-```bash
-node check.mjs --assets-only
-python3 -m http.server 8768 --bind 127.0.0.1 --directory dist
-```
-
-若既有 8768 容器正在服務，不要另啟同埠。網頁保存自足的匯出資料，可離線回放；`node check.mjs` 不加旗標會進一步核對本機大型原始資料 SHA256，需要原始 Data 仍在。對應網頁 commit 記於最新結果 manifest，歷史 20 ms GIF 明確標示用途。
+歷史單車回放網頁（8768）為獨立靜態匯出專案；現行雙語互動回放直接位於本倉庫 `docs/`，免另啟本機容器即可開啟或透過 GitHub Pages 瀏覽。
 ## 單車候選路線三圓檢查（2026-11-05）
 
 `run_centerline_candidates` 與經過 `session.make_plan` 的 1 mm／40 ms
@@ -434,7 +435,7 @@ python -m f1tenth_benchmarks.research.run_two_car_candidates \
   --output Data/research/overtaking/two_car_phase2_my_map_new
 ```
 
-ESP Phase 2 基準使用 `--phase 2 --map esp --seconds 18 --ego-speed 1.35 --lead-speed 0.85 --gap 2`。回放見 [my_map 跟車](http://127.0.0.1:8768/#two_car_phase2_my_map)和 [ESP 基準](http://127.0.0.1:8768/#two_car_phase2_esp)；規則見[雙車決策](interfaces.md#雙車候選與超車決策)。
+ESP Phase 2 基準使用 `--phase 2 --map esp --seconds 18 --ego-speed 1.35 --lead-speed 0.85 --gap 2`。雙車決策規則見[雙車決策](interfaces.md#雙車候選與超車決策)與[ROS 2 狀態機規格](ros2_overtaking_state_machine.md)。
 
 ### ESP 原版轉向節奏對照
 
@@ -493,14 +494,62 @@ python -m f1tenth_benchmarks.research.run_two_car_candidates \
   --map new --phase 2 --ego-start-s 10 --gap .8 \
   --ego-speed .65 --lead-speed .3 --path-lookahead-m 1.45 --seconds 12 \
   --output Data/research/overtaking/new_5mm_replay
-python -m f1tenth_benchmarks.research.export_mm_dashboard \
-  --mode two-car-candidates --replay-id new_two_car_5mm \
-  --source Data/research/overtaking/new_5mm_replay \
-  --output-dir /data/f1tenth/sites/my-map-lab-20261029/dist/new_two_car_5mm
 ```
 
 重建幾何時使用 `research.core.geometry.build_map`，指定
-`--map-yaml maps/new.yaml --anchor-csv maps/new_centerline.csv --map-id new
---anchor-index 16 --centerline-method equidistant_periodic_v1 --centering-smoothing-m .45`。
+`--map-yaml maps/new.yaml --anchor-csv maps/new_centerline.csv --map-id new --anchor-index 16 --centerline-method equidistant_periodic_v1 --centering-smoothing-m .45`。
 中線以原 CSV 第 17 筆資料作起點與行駛方向的參考，並由 PGM 擷取。
-本機回放入口為 [new · 5 mm 雙車超車測試](http://127.0.0.1:8768/#new_two_car_5mm)。
+
+## E1–E7 多階段複雜基準與 `weighted-fast` 參數（2026-12-24）
+
+PR #26 後之 `run_two_car_candidates` 預設啟用 `--warmup-steps 3`（啟動前完成 Numba 暖機並由 `frozen_startup_gc()` 凍結靜態啟動物件），並支援 `--cost-selector weighted-fast` 搭配 ROS 2 實車權重：
+
+- `--cost-weight-length 0.10 --cost-weight-risk 0.05 --cost-weight-progress 0.85`
+- `--cost-scale-length-m 3.0 --cost-scale-risk-m 0.20 --cost-scale-progress-m 1.0`
+- `--cost-clearance-ref-m 0.20 --cost-switch-margin 0.0`
+
+### 範例：ESP 高速長緩彎超車（E2b）
+
+```bash
+python -B -m f1tenth_benchmarks.research.run_two_car_candidates \
+  --phase 2 --map esp --original-esp-control --rolling-start \
+  --ego-start-s 34.5 --gap 1.5 --ego-speed 4.0 --lead-speed 3.2 \
+  --path-lookahead-m 4.1 --seconds 8 --warmup-steps 3 \
+  --cost-selector weighted-fast \
+  --cost-weight-length 0.10 --cost-weight-risk 0.05 --cost-weight-progress 0.85 \
+  --cost-scale-length-m 3.0 --cost-scale-risk-m 0.20 --cost-scale-progress-m 1.0 \
+  --cost-clearance-ref-m 0.20 --cost-switch-margin 0.0 \
+  --output Data/research/overtaking/e2b_esp_sweeping_bend_ros2
+```
+
+### 範例：ESP 最急髮夾彎等待與出彎切入 8 m/s 最佳化線（E4a）
+
+```bash
+python -B -m f1tenth_benchmarks.research.run_two_car_candidates \
+  --phase 2 --map esp --original-esp-control --rolling-start \
+  --curve-speed-control --measured-bend-caps \
+  --ego-start-s 172.0 --gap 1.8 --ego-speed 4.0 --lead-speed 2.5 \
+  --path-lookahead-m 4.1 --seconds 22 --warmup-steps 3 \
+  --raceline-path Data/racelines/mu60_closed/esp_raceline.csv --raceline-speed 8.0 \
+  --cost-selector weighted-fast \
+  --cost-weight-length 0.10 --cost-weight-risk 0.05 --cost-weight-progress 0.85 \
+  --cost-scale-length-m 3.0 --cost-scale-risk-m 0.20 --cost-scale-progress-m 1.0 \
+  --cost-clearance-ref-m 0.20 --cost-switch-margin 0.0 \
+  --output Data/research/overtaking/e4a_esp_hairpin_wait_pass_ros2
+```
+
+### 範例：ESP 起終點縫線跨圈超車（E5）
+
+```bash
+python -B -m f1tenth_benchmarks.research.run_two_car_candidates \
+  --phase 2 --map esp --original-esp-control --rolling-start \
+  --ego-start-s 228.0 --gap 1.5 --ego-speed 3.5 --lead-speed 2.3 \
+  --path-lookahead-m 4.1 --seconds 12 --warmup-steps 3 \
+  --cost-selector weighted-fast \
+  --cost-weight-length 0.10 --cost-weight-risk 0.05 --cost-weight-progress 0.85 \
+  --cost-scale-length-m 3.0 --cost-scale-risk-m 0.20 --cost-scale-progress-m 1.0 \
+  --cost-clearance-ref-m 0.20 --cost-switch-margin 0.0 \
+  --output Data/research/overtaking/e5_esp_seam_crossing_ros2
+```
+
+全部 11 組 E1–E7 基準測試參數與實測數據見 [`reports/complex_benchmark_20261224.json`](reports/complex_benchmark_20261224.json)。

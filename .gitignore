@@ -1,6 +1,12 @@
 # Custom
-# Public guides and selected verification evidence; working notes stay local.
+# Public guides, GitHub Pages replay, and selected verification evidence; working notes stay local.
+.DS_Store
 docs/*
+!docs/.nojekyll
+!docs/index.html
+!docs/styles.css
+!docs/replay.js
+!docs/replay-data.js
 !docs/README.md
 !docs/project/
 docs/project/*
@@ -11,6 +17,7 @@ docs/project/*
 !docs/project/centerline_candidates_playback_plan.md
 !docs/project/frenet_runtime_validation_plan.md
 !docs/project/two_car_candidate_overtaking_plan.md
+!docs/project/ros2_overtaking_state_machine.md
 !docs/project/images/
 docs/project/images/*
 !docs/project/images/esp_projection_candidates.png
@@ -202,3 +209,4 @@ docs/project/archive/*
 # Permit the selected evidence directories through every ignored parent.
 !docs/project/reports/figures/
 !docs/project/reports/latest_experiments/
+!docs/project/reports/complex_benchmark_20261224.json
