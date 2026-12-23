@@ -1,25 +1,28 @@
-# 專案文件
+# 專案文件索引
 
-雙車從這裡開始：[現行決策](project/interfaces.md#雙車候選與超車決策) · [ESP 完整測試重跑](project/usage.md#esp-完整測試起點出發最佳化賽道線與套圈) · [實驗結果](project/CHANGELOG.md#esp-完整測試8-ms急彎先跟車持續生成候選2026-11-12)。
+本目錄包含線上互動回放網頁（GitHub Pages）與實驗室交接技術文件。
 
-## 必要技術指南
+- 線上互動回放：[GitHub Pages 雙語重播頁](https://ihave2brush.github.io/f1tenth_benchmarks/?lang=zh-TW)
+- 專案主頁：[English README](../README.md) · [繁體中文 README](../README.zh-TW.md)
+- 快速切入雙車超車：[ROS 2 狀態機與選路規格](project/ros2_overtaking_state_machine.md) · [現行決策介面](project/interfaces.md#雙車候選與超車決策) · [E1–E7 基準測試指令](project/usage.md#e1e7-多階段複雜基準與-weighted-fast-參數2026-12-24) · [完整修改紀錄](project/CHANGELOG.md)
+
+## 技術與交接文件
 
 | 文件 | 用途 |
 |---|---|
-| [修改過程與結果](project/CHANGELOG.md) | 唯一持續維護的修改／實驗紀錄 |
-| [操作指南](project/usage.md) | 安裝、測試、規劃、資料生成與播放命令 |
-| [介面與座標](project/interfaces.md) | 來源、座標、候選及驗證契約 |
-| [功能入口](project/features.md) | 程式模組與用途對照 |
-| [地圖檢視器](project/viewer.md) | 8765 的六圖查詢方式 |
+| [修改過程與結果](project/CHANGELOG.md) | 唯一持續維護之演進、加速與基準實測紀錄（含 PR #18、#23–25、#26 與 E1–E7） |
+| [操作指南](project/usage.md) | Docker／Python 3.9 環境安裝、回歸測試、Frenet 建圖、離線安全域與雙車基準指令 |
+| [ROS 2 狀態機與選路規格](project/ros2_overtaking_state_machine.md) | `CRUISE / FOLLOW / PASS / RETURN / STOP` 狀態圖、`weighted-fast` 參數與 topic 診斷 |
+| [介面與座標規格](project/interfaces.md) | 來源姿態、Frenet 座標、候選格式與 Phase 2 驗證規則 |
+| [功能與模組入口](project/features.md) | `f1tenth_benchmarks/research/` 各模組用途與入口對照 |
+| [Frenet 地圖檢視器](project/viewer.md) | 本機 8765 六張正式地圖之幾何與截面查詢操作 |
 | [Frenet 技術設計](project/frenet_runtime_validation_plan.md) | 精確查詢、快取與有效性設計 |
-| [中線與播放設計](project/centerline_candidates_playback_plan.md) | 記錄／播放架構與契約 |
+| [中線與播放設計](project/centerline_candidates_playback_plan.md) | 單車中線候選記錄／重播架構與資料格式 |
 
-本機頁面：[8765 地圖查詢](http://127.0.0.1:8765/)、[8766 session 播放](http://127.0.0.1:8766/)、[8768 ESP 完整測試與歷史回放](http://127.0.0.1:8768/#esp_complete_test)。
+## 機器可讀基準數據與歸檔
 
-## 歷史實驗與驗收報告
+- 最新 E1–E7 多階段基準摘要（引擎 `9b24294`）：[`project/reports/complex_benchmark_20261224.json`](project/reports/complex_benchmark_20261224.json)
+- 雙車 Phase 1 原始設計文件：[`project/two_car_candidate_overtaking_plan.md`](project/two_car_candidate_overtaking_plan.md)
+- 早期 2026-10-30 前之 28 份歷史工作報告與圖形歸檔：[`project/archive/experiments_through_20261030.zip`](project/archive/experiments_through_20261030.zip)（含逐檔 SHA-256 之 `MANIFEST.json`）
 
-[雙車 Phase 1 原始規劃](project/two_car_candidate_overtaking_plan.md)保留最初的介面設計與驗收項目。
-
-原先分散的 28 份報告／進度／工作計畫、9 組非現行圖形及探測輸出，已核對後放入單一[歸檔 ZIP](project/archive/experiments_through_20261030.zip)。原名、各檔 SHA256 與安全取回方式見[統一紀錄](project/CHANGELOG.md)及 ZIP 中的 MANIFEST.json。
-
-`project/reports/` 只保留程式／測試輸入、機器可讀結果 JSON 與目前新車體代表圖；原始完整圈與安全域仍保留在本機 `Data/research/`，目前 8768 資料與 GIF 也保持可用。原始資料不因文件整理而改寫。
+`project/reports/` 保存回歸測試依賴輸入與精簡機器可讀摘要；大型原始 `frames.json` 與 `domain.npz` 依 `.gitignore` 保留於本機 `Data/research/`，可依[操作指南](project/usage.md)隨時重建。
