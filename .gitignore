@@ -8,6 +8,7 @@ docs/*
 !docs/replay.js
 !docs/replay-data.js
 !docs/README.md
+!docs/DEPLOYMENT.md
 !docs/project/
 docs/project/*
 !docs/project/features.md

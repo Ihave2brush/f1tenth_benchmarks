@@ -1070,6 +1070,485 @@
           }
         ]
       }
+    },
+    {
+      "id": "c4_esp_t6_left_bend_ros2",
+      "group": "C4",
+      "label": "ESP Turn 6 Left Hairpin (s=87.7-92.8 m, |k|=0.756 /m)",
+      "settings": {
+        "map_name": "esp",
+        "domain_dir": "Data/research/overtaking/esp_5mm_domain_20261207/domain",
+        "phase": 2,
+        "ego_start_s": 81.0,
+        "gap": 1.5,
+        "ego_speed": 3.5,
+        "lead_speed": 2.3,
+        "path_lookahead_m": 4.1,
+        "seconds": 12.0,
+        "original_esp_control": true,
+        "rolling_start": true,
+        "curve_speed_control": true,
+        "warmup_steps": 3,
+        "cost_selector": "weighted-fast",
+        "cost_weight_length": 0.1,
+        "cost_weight_risk": 0.05,
+        "cost_weight_progress": 0.85,
+        "cost_scale_length_m": 3.0,
+        "cost_scale_risk_m": 0.2,
+        "cost_scale_progress_m": 1.0,
+        "cost_clearance_ref_m": 0.2,
+        "cost_switch_margin": 0.0
+      },
+      "metrics": {
+        "steps": 120,
+        "duration_s": 12.0,
+        "terminal_reason": "duration_reached",
+        "events": [],
+        "completed_passes": 1,
+        "pass_completion_times_s": null,
+        "lap_completion_times_s": null,
+        "decision_counts": {
+          "pass": 64,
+          "yield": 4,
+          "return": 18,
+          "cruise": 34
+        },
+        "selected_counts": {
+          "1": 33,
+          "2": 31,
+          "3": 52,
+          "4": 0,
+          "5": 0
+        },
+        "fallback_steps": 4,
+        "ego_start_s_m": 81.0,
+        "ego_end_s_wrapped_m": 116.093,
+        "seam_crossed": false,
+        "max_ego_speed_mps": 3.5,
+        "min_pair_clearance_m": 0.0895,
+        "min_pair_clearance_time_s": 2.5,
+        "min_pair_clearance_s_m": 88.46,
+        "cycle_ms": {
+          "p50": 4.962,
+          "p95": 5.267,
+          "p99": 5.449,
+          "max": 6.462,
+          "over_40_ms": 0,
+          "over_100_ms": 0
+        },
+        "plan_ms": {
+          "p50": 1.765,
+          "p95": 1.869,
+          "max": 2.303
+        },
+        "plan_plus_decision_ms": {
+          "p50": 2.341,
+          "p95": 2.599,
+          "p99": 2.778,
+          "max": 3.463
+        },
+        "decision_ms": {
+          "p50": 0.664,
+          "p95": 0.748,
+          "max": 1.159
+        },
+        "pass_intervals": [
+          {
+            "start_t": 0.0,
+            "start_s": 81.0,
+            "end_t": 2.199999999999997,
+            "end_s": 88.12798030670837
+          },
+          {
+            "start_t": 2.5999999999999885,
+            "start_s": 88.46828758553096,
+            "end_t": 8.599999999999861,
+            "end_s": 105.45118648460766
+          }
+        ]
+      }
+    },
+    {
+      "id": "c5a_esp_t7_left_bend_ros2",
+      "group": "C5",
+      "label": "ESP Turn 7 Left Bend (s=109.8-114.0 m, |k|=0.642 /m)",
+      "settings": {
+        "map_name": "esp",
+        "domain_dir": "Data/research/overtaking/esp_5mm_domain_20261207/domain",
+        "phase": 2,
+        "ego_start_s": 104.0,
+        "gap": 1.5,
+        "ego_speed": 3.5,
+        "lead_speed": 2.3,
+        "path_lookahead_m": 4.1,
+        "seconds": 12.0,
+        "original_esp_control": true,
+        "rolling_start": true,
+        "curve_speed_control": true,
+        "warmup_steps": 3,
+        "cost_selector": "weighted-fast",
+        "cost_weight_length": 0.1,
+        "cost_weight_risk": 0.05,
+        "cost_weight_progress": 0.85,
+        "cost_scale_length_m": 3.0,
+        "cost_scale_risk_m": 0.2,
+        "cost_scale_progress_m": 1.0,
+        "cost_clearance_ref_m": 0.2,
+        "cost_switch_margin": 0.0
+      },
+      "metrics": {
+        "steps": 120,
+        "duration_s": 12.0,
+        "terminal_reason": "duration_reached",
+        "events": [],
+        "completed_passes": 1,
+        "pass_completion_times_s": null,
+        "lap_completion_times_s": null,
+        "decision_counts": {
+          "pass": 48,
+          "yield": 5,
+          "return": 14,
+          "cruise": 53
+        },
+        "selected_counts": {
+          "1": 28,
+          "2": 20,
+          "3": 67,
+          "4": 0,
+          "5": 0
+        },
+        "fallback_steps": 5,
+        "ego_start_s_m": 104.0,
+        "ego_end_s_wrapped_m": 142.114,
+        "seam_crossed": false,
+        "max_ego_speed_mps": 3.5,
+        "min_pair_clearance_m": 0.0729,
+        "min_pair_clearance_time_s": 2.3,
+        "min_pair_clearance_s_m": 110.98,
+        "cycle_ms": {
+          "p50": 4.992,
+          "p95": 5.603,
+          "p99": 6.281,
+          "max": 6.495,
+          "over_40_ms": 0,
+          "over_100_ms": 0
+        },
+        "plan_ms": {
+          "p50": 1.797,
+          "p95": 1.872,
+          "max": 2.644
+        },
+        "plan_plus_decision_ms": {
+          "p50": 2.24,
+          "p95": 2.628,
+          "p99": 3.032,
+          "max": 3.511
+        },
+        "decision_ms": {
+          "p50": 0.377,
+          "p95": 0.921,
+          "max": 1.162
+        },
+        "pass_intervals": [
+          {
+            "start_t": 0.0,
+            "start_s": 103.99999999999997,
+            "end_t": 2.0000000000000013,
+            "end_s": 110.62963254061269
+          },
+          {
+            "start_t": 2.4999999999999907,
+            "start_s": 110.98954985808584,
+            "end_t": 6.699999999999902,
+            "end_s": 123.60091102318134
+          }
+        ]
+      }
+    },
+    {
+      "id": "c5b_esp_t8_right_bend_ros2",
+      "group": "C5",
+      "label": "ESP Turn 8 Right Sweeper (s=126.9-133.2 m, |k|=0.281 /m)",
+      "settings": {
+        "map_name": "esp",
+        "domain_dir": "Data/research/overtaking/esp_5mm_domain_20261207/domain",
+        "phase": 2,
+        "ego_start_s": 121.0,
+        "gap": 1.5,
+        "ego_speed": 3.8,
+        "lead_speed": 2.6,
+        "path_lookahead_m": 4.1,
+        "seconds": 12.0,
+        "original_esp_control": true,
+        "rolling_start": true,
+        "curve_speed_control": true,
+        "warmup_steps": 3,
+        "cost_selector": "weighted-fast",
+        "cost_weight_length": 0.1,
+        "cost_weight_risk": 0.05,
+        "cost_weight_progress": 0.85,
+        "cost_scale_length_m": 3.0,
+        "cost_scale_risk_m": 0.2,
+        "cost_scale_progress_m": 1.0,
+        "cost_clearance_ref_m": 0.2,
+        "cost_switch_margin": 0.0
+      },
+      "metrics": {
+        "steps": 120,
+        "duration_s": 12.0,
+        "terminal_reason": "duration_reached",
+        "events": [],
+        "completed_passes": 1,
+        "pass_completion_times_s": null,
+        "lap_completion_times_s": null,
+        "decision_counts": {
+          "pass": 20,
+          "return": 9,
+          "cruise": 91
+        },
+        "selected_counts": {
+          "1": 17,
+          "2": 3,
+          "3": 100,
+          "4": 0,
+          "5": 0
+        },
+        "fallback_steps": 0,
+        "ego_start_s_m": 121.0,
+        "ego_end_s_wrapped_m": 163.257,
+        "seam_crossed": false,
+        "max_ego_speed_mps": 3.8,
+        "min_pair_clearance_m": 0.0963,
+        "min_pair_clearance_time_s": 0.9,
+        "min_pair_clearance_s_m": 124.4,
+        "cycle_ms": {
+          "p50": 4.938,
+          "p95": 7.288,
+          "p99": 7.955,
+          "max": 8.73,
+          "over_40_ms": 0,
+          "over_100_ms": 0
+        },
+        "plan_ms": {
+          "p50": 1.82,
+          "p95": 4.44,
+          "max": 5.613
+        },
+        "plan_plus_decision_ms": {
+          "p50": 2.187,
+          "p95": 4.819,
+          "p99": 5.187,
+          "max": 5.989
+        },
+        "decision_ms": {
+          "p50": 0.364,
+          "p95": 0.691,
+          "max": 1.158
+        },
+        "pass_intervals": [
+          {
+            "start_t": 0.0,
+            "start_s": 120.99999999999999,
+            "end_t": 2.899999999999982,
+            "end_s": 132.32220908996976
+          }
+        ]
+      }
+    },
+    {
+      "id": "c6_esp_t9_t10_sharp_hairpin_ros2",
+      "group": "C6",
+      "label": "ESP Turn 9-10 Sharp Left Hairpin (s=158.0-167.6 m, |k|=1.210 /m)",
+      "settings": {
+        "map_name": "esp",
+        "domain_dir": "Data/research/overtaking/esp_5mm_domain_20261207/domain",
+        "phase": 2,
+        "ego_start_s": 151.0,
+        "gap": 1.5,
+        "ego_speed": 3.5,
+        "lead_speed": 2.3,
+        "path_lookahead_m": 4.1,
+        "seconds": 14.0,
+        "original_esp_control": true,
+        "rolling_start": true,
+        "curve_speed_control": true,
+        "measured_bend_caps": true,
+        "warmup_steps": 3,
+        "cost_selector": "weighted-fast",
+        "cost_weight_length": 0.1,
+        "cost_weight_risk": 0.05,
+        "cost_weight_progress": 0.85,
+        "cost_scale_length_m": 3.0,
+        "cost_scale_risk_m": 0.2,
+        "cost_scale_progress_m": 1.0,
+        "cost_clearance_ref_m": 0.2,
+        "cost_switch_margin": 0.0
+      },
+      "metrics": {
+        "steps": 140,
+        "duration_s": 14.0,
+        "terminal_reason": "duration_reached",
+        "events": [],
+        "completed_passes": 1,
+        "pass_completion_times_s": null,
+        "lap_completion_times_s": null,
+        "decision_counts": {
+          "pass": 91,
+          "yield": 2,
+          "return": 22,
+          "cruise": 25
+        },
+        "selected_counts": {
+          "1": 0,
+          "2": 0,
+          "3": 47,
+          "4": 56,
+          "5": 35
+        },
+        "fallback_steps": 2,
+        "ego_start_s_m": 151.0,
+        "ego_end_s_wrapped_m": 190.537,
+        "seam_crossed": false,
+        "max_ego_speed_mps": 3.5,
+        "min_pair_clearance_m": 0.097,
+        "min_pair_clearance_time_s": 7.9,
+        "min_pair_clearance_s_m": 171.16,
+        "cycle_ms": {
+          "p50": 5.162,
+          "p95": 11.383,
+          "p99": 13.277,
+          "max": 14.179,
+          "over_40_ms": 0,
+          "over_100_ms": 0
+        },
+        "plan_ms": {
+          "p50": 1.82,
+          "p95": 7.936,
+          "max": 11.054
+        },
+        "plan_plus_decision_ms": {
+          "p50": 2.412,
+          "p95": 8.901,
+          "p99": 10.631,
+          "max": 11.429
+        },
+        "decision_ms": {
+          "p50": 0.685,
+          "p95": 1.013,
+          "max": 1.473
+        },
+        "pass_intervals": [
+          {
+            "start_t": 0.0,
+            "start_s": 150.99999999999997,
+            "end_t": 2.6999999999999864,
+            "end_s": 157.9099692471633
+          },
+          {
+            "start_t": 2.7999999999999843,
+            "start_s": 158.0708055353795,
+            "end_t": 3.2999999999999736,
+            "end_s": 159.1670831784353
+          },
+          {
+            "start_t": 3.3999999999999715,
+            "start_s": 159.3916353917253,
+            "end_t": 11.4999999999998,
+            "end_s": 181.8422248989537
+          }
+        ]
+      }
+    },
+    {
+      "id": "c7_esp_t11_t15_direct_ros2",
+      "group": "C7",
+      "label": "ESP Turn 11-15 Sharpest S-Hairpin Direct (s=178-215 m, |k|=1.399 /m, no wait zone)",
+      "settings": {
+        "map_name": "esp",
+        "domain_dir": "Data/research/overtaking/esp_5mm_domain_20261207/domain",
+        "phase": 2,
+        "ego_start_s": 178.0,
+        "gap": 1.5,
+        "ego_speed": 3.5,
+        "lead_speed": 2.3,
+        "path_lookahead_m": 4.1,
+        "seconds": 18.0,
+        "original_esp_control": true,
+        "rolling_start": true,
+        "curve_speed_control": true,
+        "measured_bend_caps": true,
+        "warmup_steps": 3,
+        "cost_selector": "weighted-fast",
+        "cost_weight_length": 0.1,
+        "cost_weight_risk": 0.05,
+        "cost_weight_progress": 0.85,
+        "cost_scale_length_m": 3.0,
+        "cost_scale_risk_m": 0.2,
+        "cost_scale_progress_m": 1.0,
+        "cost_clearance_ref_m": 0.2,
+        "cost_switch_margin": 0.0
+      },
+      "metrics": {
+        "steps": 180,
+        "duration_s": 18.0,
+        "terminal_reason": "duration_reached",
+        "events": [],
+        "completed_passes": 1,
+        "pass_completion_times_s": null,
+        "lap_completion_times_s": null,
+        "decision_counts": {
+          "pass": 26,
+          "return": 17,
+          "cruise": 137
+        },
+        "selected_counts": {
+          "1": 0,
+          "2": 0,
+          "3": 154,
+          "4": 15,
+          "5": 11
+        },
+        "fallback_steps": 0,
+        "ego_start_s_m": 178.0,
+        "ego_end_s_wrapped_m": 3.257,
+        "seam_crossed": true,
+        "max_ego_speed_mps": 3.5,
+        "min_pair_clearance_m": 0.0977,
+        "min_pair_clearance_time_s": 1.1,
+        "min_pair_clearance_s_m": 181.6,
+        "cycle_ms": {
+          "p50": 4.946,
+          "p95": 10.128,
+          "p99": 13.441,
+          "max": 15.865,
+          "over_40_ms": 0,
+          "over_100_ms": 0
+        },
+        "plan_ms": {
+          "p50": 1.815,
+          "p95": 6.795,
+          "max": 12.733
+        },
+        "plan_plus_decision_ms": {
+          "p50": 2.192,
+          "p95": 7.175,
+          "p99": 10.625,
+          "max": 13.113
+        },
+        "decision_ms": {
+          "p50": 0.37,
+          "p95": 0.684,
+          "max": 1.171
+        },
+        "pass_intervals": [
+          {
+            "start_t": 0.0,
+            "start_s": 178.0000000000001,
+            "end_t": 4.299999999999953,
+            "end_s": 192.25990112335023
+          }
+        ]
+      }
     }
   ]
 }

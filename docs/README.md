@@ -10,7 +10,8 @@
 
 | 文件 | 用途 |
 |---|---|
-| [修改過程與結果](project/CHANGELOG.md) | 唯一持續維護之演進、加速與基準實測紀錄（含 PR #18、#23–25、#26 與 E1–E7） |
+| [部署與執行指南](DEPLOYMENT.md) | Docker（`Dockerfile`）、Python 3.9 環境、1,052 項回歸測試、基準 CLI 與 ROS 2 部署入口 |
+| [修改過程與結果](project/CHANGELOG.md) | 唯一持續維護之演進、加速與基準實測紀錄（含 PR #18、#23–25、#26 與全彎道覆蓋測試） |
 | [操作指南](project/usage.md) | Docker／Python 3.9 環境安裝、回歸測試、Frenet 建圖、離線安全域與雙車基準指令 |
 | [ROS 2 狀態機與選路規格](project/ros2_overtaking_state_machine.md) | `CRUISE / FOLLOW / PASS / RETURN / STOP` 狀態圖、`weighted-fast` 參數與 topic 診斷 |
 | [介面與座標規格](project/interfaces.md) | 來源姿態、Frenet 座標、候選格式與 Phase 2 驗證規則 |
