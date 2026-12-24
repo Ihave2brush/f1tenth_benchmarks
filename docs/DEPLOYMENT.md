@@ -118,7 +118,7 @@ Open `http://127.0.0.1:8765` locally to query Cartesian ↔ Frenet coordinates, 
 
 ## 5. ROS 2 Humble Vehicle Deployment
 
-The four-node ROS 2 Humble deployment stack (`overtaking_ros2` + `f1tenth_overtaking_core`) is maintained in [`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth) (core `5a8a9f4`, synced to simulator `9b24294`).
+The 5-node ROS 2 Humble deployment stack (4 nodes in `overtaking_ros2` + modified `pure_pursuit` in `car_control`, backed by `f1tenth_overtaking_core`) is maintained in [`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth) (core `5a8a9f4`, synced to simulator `9b24294`).
 
 - State machine transitions, `weighted-fast` defaults, and `STOP` diagnostics: [`docs/project/ros2_overtaking_state_machine.md`](project/ros2_overtaking_state_machine.md)
 - Live topic checks on the vehicle or container:
