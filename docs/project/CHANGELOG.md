@@ -1,4 +1,18 @@
-# 專案修改過程與結果紀錄
+# 專案修改過程與結果紀錄 (Engineering Changelog)
+
+## English Executive Summary (PR #1–#29, Sep–Dec 2026)
+
+This repository extends [`BDEvan5/f1tenth_benchmarks`](https://github.com/BDEvan5/f1tenth_benchmarks) (`c973078`) into a real-time 10 Hz Frenet two-car overtaking planner verified across simulation and a 5-node ROS 2 Humble vehicle stack ([`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth)):
+
+- **PR #1–#3 (Sep–Oct 2026):** Continuous multi-lap simulator, closed velocity profile, and CI regression harness.
+- **PR #5, #10, #23–#25 (`tim8026796-coder`):** V5.2 adaptive path baseline, analytic plan binding audit, `NativeOptionSummaryV1`, and `weighted-fast` cost selector with hysteresis.
+- **PR #6–#9 (Oct–Nov 2026):** 6-track published Frenet geometry (`maps/frenet/`), 1 mm / 5 mm offline clearance domains, outside-in Hermite + budgeted B-spline repair, and 51×27 cm three-disc footprint validation.
+- **PR #18 (Nov 2026):** Synchronous two-car Phase 1/2 overtaking state machine, 40 ms original ESP steering cadence, 8.0 m/s raceline lapping with `[170, 202] m` hairpin wait zone, and 5 mm `new` real LiDAR track.
+- **PR #26 (Dec 2026, `9b24294`):** 10 Hz real-time acceleration separating three latency layers — steady-state compute (`u_sites` offline lookup, 5 mm three-disc wall grid cutting exact checks >93%, Numba `@njit` rollout/dynamics: `89.4 → 4.8 ms` on ESP short, `185.9 → 5.1 ms` on ESP T3 bend, `65.9 → 5.4 ms` on 3-lap ESP), cold-start reload (38 Numba disk cache files: `~1.1 → 0.03 s`), and mid-run tail stalls (`gc.freeze()` removing ~83 ms CPython Gen-2 pauses).
+- **ROS 2 Parity (`5a8a9f4` vs. `9b24294`):** Offline core parity (`check_upstream_parity.py`) achieved 100% match (`≤ 1e-7 m` tolerance) and 125/125 identical multi-option rankings over 480 rounds (`p50 3.85–9.18 ms`, `P95 ≤ 12.80 ms`, `0/480 > 100 ms`). Separate 5-node container closed-loop tests (`4` nodes in `overtaking_ros2` + `pure_pursuit`, 120 ticks each) achieved `117–119/120` on `my_map` and `118/120` fixed / `108/120` Odom on `new`.
+- **PR #27–#29 (Dec 2026):** Complete 16-scenario benchmark suite covering all 7 ESP corner complexes (`T1–T15`, 8/8 passes, 0 events), 3-lap `8.0 m/s` lapping, and narrow LiDAR tracks ([`complex_benchmark_20261224.json`](reports/complex_benchmark_20261224.json)); 60 FPS GPU-cached interactive replay (`docs/`); standalone `docs/DEPLOYMENT.md`; CI-matched `Dockerfile` (`1,052 passed`). Detailed chronological logs in Traditional Chinese follow below.
+
+---
 
 ## 2026-12-24（補完）：ESP 全 7 大彎道群（T1–T15）覆蓋實測、60 FPS 互動重播優化與部署文件抽離
 

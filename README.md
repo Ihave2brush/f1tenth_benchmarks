@@ -67,12 +67,12 @@ All 16 runs were executed single-threaded in Docker (`Python 3.9.25`, `Numba 0.5
 
 ## ROS 2 Humble vehicle parity
 
-The planning core (`f1tenth_overtaking_core`, `5a8a9f4`) and four-node ROS 2 Humble stack live in [`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth).
+The planning core (`f1tenth_overtaking_core`, `5a8a9f4`) and 5-node ROS 2 Humble stack (`4` nodes in `overtaking_ros2` + modified `pure_pursuit` in `car_control`) live in [`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth).
 
 | Verification | Scope | Result |
 | :--- | :--- | :--- |
-| Simulator vs. ROS 2 core parity | 480 rounds across 4 scenarios (`my_map`, `new`, `esp`) | **100% match** (`1e-7 m`), **125 / 125** multi-option cost rankings identical |
-| ROS 2 core compute & cache | 480 rounds single-threaded; 38 Numba cache files | **p50 3.85–9.18 ms**, **P95 ≤ 12.80 ms**, `0 / 480 > 100 ms`; cold reload `~1.1 → 0.03 s` |
+| Core offline parity (`9b24294` vs. `5a8a9f4`) | 480 rounds across 4 scenarios (`my_map`, `new`, `esp`) | **100% match** (`≤ 1e-7 m`), **125 / 125** multi-option cost rankings identical |
+| Core offline compute & Numba cache | 480 rounds single-threaded; 38 Numba cache files | **p50 3.85–9.18 ms**, **P95 ≤ 12.80 ms**, `0 / 480 > 100 ms`; cold reload `~1.1 → 0.03 s` |
 | 5-node container closed-loop | 120 ticks each (`my_map` / `new`) | `my_map` **117–119 / 120**; `new` **118 / 120** fixed, **108 / 120** Odom (5 stale > 30 ms at 25 Hz) |
 
 ## Project documentation
@@ -86,4 +86,4 @@ The planning core (`f1tenth_overtaking_core`, `5a8a9f4`) and four-node ROS 2 Hum
 | [Changelog & results](docs/project/CHANGELOG.md) | Full chronological log from continuous-lap integration through PR #26 and all-corner benchmarks |
 | [`research/lmpc` branch](https://github.com/Ihave2brush/f1tenth_benchmarks/tree/research/lmpc) | Independent Learning MPC experiments |
 
-Forked from [`BDEvan5/f1tenth_benchmarks`](https://github.com/BDEvan5/f1tenth_benchmarks) (Evans et al., 2024, [Apache 2.0](LICENSE.md)). Continuous simulation, 6-track Frenet pipeline, offline domains, Hermite/B-spline repair, 3-disc collision, Phase 1/2 overtaking, PR #26 10 Hz acceleration, and ROS 2 deployment (`weiks-solab/f1tenth` PR #1–#2) by Chen-Shuo Hsu; V5.2 baseline, audit, and `weighted-fast` cost selector (PR #4–#5, #10, #23–#25) by teammate `tim8026796-coder`. Three-disc validation uses discrete curve sampling rather than continuous swept-volume proofs; full physical track runs with live perception remain next-stage work. Department of Mechanical Engineering, National Taiwan University (Fall 2026).
+**Contributions & scope.** Forked from [`BDEvan5/f1tenth_benchmarks`](https://github.com/BDEvan5/f1tenth_benchmarks) (Evans et al., 2024, [Apache 2.0](LICENSE.md)). Continuous simulation, 6-track Frenet pipeline, offline domains, Hermite/B-spline repair, 3-disc collision, Phase 1/2 overtaking, PR #26 10 Hz acceleration, and ROS 2 deployment (`weiks-solab/f1tenth` PR #1–#2) by Chen-Shuo Hsu (`Ihave2brush`, PR #1–#3, #6–#9, #18, #26–#29); V5.2 baseline, audit, and `weighted-fast` cost selector (PR #4–#5, #10, #23–#25) by teammate `tim8026796-coder`. Three-disc validation uses discrete curve sampling rather than continuous swept-volume proofs; full physical track runs with live perception remain next-stage work. Department of Mechanical Engineering, National Taiwan University (Fall 2026).

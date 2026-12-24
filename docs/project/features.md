@@ -23,5 +23,5 @@
 
 - **雙車閉迴路控制**：`run_two_car_candidates.py --phase 2` 已完整接管自車轉向與目標速度（支援 `native` 與 `weighted-fast` 兩種選路模式），詳見[雙車決策介面](interfaces.md#雙車候選與超車決策)與[ROS 2 狀態機規格](ros2_overtaking_state_machine.md)。
 - **10 Hz 即時性能**：在 PR #26（`9b24294`）與 2026-12-24 的 E1–E7 複雜基準實測中，ESP 彎道單步週期中位耗時降至 `4.87–5.45 ms`（P95 `5.24–9.57 ms`），`my_map`／`new` 窄道中位 `4.58–5.74 ms`。
-- **ROS 2 實車部署**：實車部署套件與四節點架構維護於獨立倉庫 [`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth)，已完成 480 回合 100% 數值對齊與五節點容器閉迴路測試；實體車上實地賽道感測整合為下一階段工作。
+- **ROS 2 實車部署**：實車部署套件與五節點架構（`overtaking_ros2` 四節點＋`car_control` 之 `pure_pursuit`）維護於獨立倉庫 [`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth)，已完成 480 回合離線核心 100% 數值對齊與五節點容器閉迴路測試；實體車上實地賽道感測整合為下一階段工作。
 - **獨立研究分支**：`research/lmpc` 保留供 Learning Model Predictive Control 實驗使用。

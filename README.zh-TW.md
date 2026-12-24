@@ -67,12 +67,12 @@
 
 ## ROS 2 Humble 實車對齊驗證
 
-規劃核心（`f1tenth_overtaking_core`，`5a8a9f4`）與四節點 ROS 2 Humble 系統維護於實車倉庫 [`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth)。
+規劃核心（`f1tenth_overtaking_core`，`5a8a9f4`）與五節點 ROS 2 Humble 系統（`overtaking_ros2` 四節點＋`car_control` 之 `pure_pursuit`）維護於實車倉庫 [`weiks-solab/f1tenth`](https://github.com/weiks-solab/f1tenth)。
 
 | 驗證項目 | 測試範圍 | 實測結果 |
 | :--- | :--- | :--- |
-| 模擬器 vs. ROS 2 核心對齊 | 4 場景共 480 回合（`my_map`、`new`、`esp`） | **100% 一致**（`1e-7 m` 容限），**125 / 125** 多選項成本排序完全相同 |
-| ROS 2 核心耗時與快取 | 480 回合單執行緒；38 份 Numba 磁碟快取 | **p50 3.85–9.18 ms**、**P95 ≤ 12.80 ms**，`0 / 480 > 100 ms`；冷啟動 `~1.1 → 0.03 s` |
+| 離線核心數值對齊（`9b24294` vs. `5a8a9f4`） | 4 場景共 480 回合（`my_map`、`new`、`esp`） | **100% 一致**（`≤ 1e-7 m` 容限），**125 / 125** 多選項成本排序完全相同 |
+| 離線核心耗時與 Numba 快取 | 480 回合單執行緒；38 份 Numba 磁碟快取 | **p50 3.85–9.18 ms**、**P95 ≤ 12.80 ms**，`0 / 480 > 100 ms`；冷啟動 `~1.1 → 0.03 s` |
 | 五節點容器閉迴路 | 各 120 步（`my_map` ／ `new`） | `my_map` **117–119 / 120**；`new` 固定 **118 / 120**、Odom **108 / 120**（25 Hz 發布致 5 筆 > 30 ms 過期） |
 
 ## 專案文件導覽
@@ -86,4 +86,4 @@
 | [修改過程與完整結果](docs/project/CHANGELOG.md) | 從連續圈整合至 PR #26 與全彎道覆蓋實測之完整演進紀錄 |
 | [`research/lmpc` 分支](https://github.com/Ihave2brush/f1tenth_benchmarks/tree/research/lmpc) | 獨立保留之 Learning MPC 實驗分支 |
 
-Fork 自 [`BDEvan5/f1tenth_benchmarks`](https://github.com/BDEvan5/f1tenth_benchmarks)（Evans et al., 2024，[Apache 2.0](LICENSE.md)）。連續圈模擬、六圖 Frenet 管線、離線安全域、Hermite／B-spline 修補、三圓碰撞、Phase 1/2 超車、PR #26 10 Hz 加速與 ROS 2 部署（`weiks-solab/f1tenth` PR #1–#2）由許宸碩實作；V5.2 基準、稽核與 `weighted-fast` 成本選路（PR #4–#5、#10、#23–#25）由隊友 `tim8026796-coder` 貢獻。三圓驗證為沿曲線離散取樣而非連續掃掠體積證明，結合實車感知之實體賽道跑測屬下一階段工作。國立臺灣大學機械工程學系（2026 年秋季）。
+**分工與範圍說明。** Fork 自 [`BDEvan5/f1tenth_benchmarks`](https://github.com/BDEvan5/f1tenth_benchmarks)（Evans et al., 2024，[Apache 2.0](LICENSE.md)）。連續圈模擬、六圖 Frenet 管線、離線安全域、Hermite／B-spline 修補、三圓碰撞、Phase 1/2 超車、PR #26 10 Hz 加速與 ROS 2 部署（`weiks-solab/f1tenth` PR #1–#2）由許宸碩（`Ihave2brush`，PR #1–#3、#6–#9、#18、#26–#29）實作；V5.2 基準、稽核與 `weighted-fast` 成本選路（PR #4–#5、#10、#23–#25）由隊友 `tim8026796-coder` 貢獻。三圓驗證為沿曲線離散取樣而非連續掃掠體積證明，結合實車感知之實體賽道跑測屬下一階段工作。國立臺灣大學機械工程學系（2026 年秋季）。
